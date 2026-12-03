@@ -8,6 +8,9 @@ collections. Pinned here:
           workspace, however narrowly, as opteryx-access answers it.
   READ    `_get_fieldnotes` never reads a workspace the caller cannot see,
           fetches only the listing fields, and sorts its answer.
+  EXTRA   Each entry carries its lineage (`reads`, fully qualified), whether
+          the caller may edit it (whole-workspace WRITE) and whether they
+          starred it (their own `$fieldnotes/starred/{principal}` only).
   SHAPE   Present for every caller, anonymous and empty included.
 """
 
@@ -56,9 +59,28 @@ class _Doc:
         return self._data
 
 
+class _Snap:
+    def __init__(self, data):
+        self.exists = data is not None
+        self._data = data
+
+    def to_dict(self):
+        return self._data
+
+
 class _Items:
     def __init__(self, db, path, docs):
         self._db, self._path, self._docs = db, path, docs
+
+    def document(self, doc_id):
+        db, path = self._db, f"{self._path}/{doc_id}"
+
+        class _Ref:
+            def get(self):
+                db.read.append(path)
+                return _Snap(db.docs.get(path))
+
+        return _Ref()
 
     def select(self, fields):
         self._db.selected.append((self._path, list(fields)))
@@ -71,8 +93,9 @@ class _Items:
 class _FakeFirestore:
     """`db.collection(ws).document(doc).collection(sub)` over a dict of paths."""
 
-    def __init__(self, items):
+    def __init__(self, items, docs=None):
         self.items = items
+        self.docs = docs or {}
         self.read = []
         self.selected = []
 
@@ -84,7 +107,8 @@ class _FakeFirestore:
                 class _Document:
                     def collection(self, sub):
                         path = f"{workspace}/{doc}/{sub}"
-                        db.read.append(path)
+                        if sub == "items":
+                            db.read.append(path)
                         return _Items(db, path, db.items.get(path, []))
 
                 return _Document()
@@ -104,9 +128,9 @@ def test_lists_visible_fieldnotes_sorted_with_titles():
 
     listed = sd._get_fieldnotes(db, {"demo"}, None, [])
 
-    assert listed == [
-        {"workspace": "demo", "name": "arrivals", "title": "arrivals", "description": ""},
-        {"workspace": "demo", "name": "cve", "title": "CVE lookup", "description": "One CVE."},
+    assert [(n["name"], n["title"], n["description"]) for n in listed] == [
+        ("arrivals", "arrivals", ""),
+        ("cve", "CVE lookup", "One CVE."),
     ]
 
 
@@ -122,7 +146,58 @@ def test_fetches_only_the_listing_fields_never_the_definition():
 
     sd._get_fieldnotes(db, {"public"}, "alice", [])
 
-    assert db.selected == [("public/$fieldnotes/items", ["title", "description"])]
+    assert db.selected == [("public/$fieldnotes/items", ["title", "description", "reads"])]
+
+
+def test_reads_are_fully_qualified_and_missing_reads_are_none():
+    db = _FakeFirestore(
+        {"demo/$fieldnotes/items": [_Doc("cve", {"reads": ["security.epss", "security.cisa_kev"]}), _Doc("old", {})]}
+    )
+
+    listed = {n["name"]: n for n in sd._get_fieldnotes(db, {"demo"}, None, [])}
+
+    assert listed["cve"]["reads"] == ["demo.security.epss", "demo.security.cisa_kev"]
+    assert listed["old"]["reads"] == []
+
+
+def test_can_edit_needs_write_over_the_whole_workspace():
+    items = {"erp/$fieldnotes/items": [_Doc("q4", {})]}
+    whole = grants_from_policies([{"pattern": "erp.*", "role": "writer"}])
+    part = grants_from_policies([{"pattern": "erp.sales.*", "role": "writer"}])
+    reader = grants_from_policies([{"pattern": "erp.*", "role": "reader"}])
+
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", whole)[0]["can_edit"] is True
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", part)[0]["can_edit"] is False
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", reader)[0]["can_edit"] is False
+
+
+def test_nobody_anonymous_edits_or_stars_demo():
+    db = _FakeFirestore({"demo/$fieldnotes/items": [_Doc("cve", {})]})
+    [note] = sd._get_fieldnotes(db, {"demo"}, None, [])
+    assert note["can_edit"] is False and note["starred"] is False
+    assert db.read == ["demo/$fieldnotes/items"]
+
+
+def test_starred_reads_only_the_callers_own_list():
+    db = _FakeFirestore(
+        {"public/$fieldnotes/items": [_Doc("a", {}), _Doc("b", {})]},
+        docs={
+            "public/$fieldnotes/starred/alice@x.com": {"names": ["b", "gone"]},
+            "public/$fieldnotes/starred/bob": {"names": ["a"]},
+        },
+    )
+
+    listed = sd._get_fieldnotes(db, {"public"}, "Alice@X.com", [])
+
+    assert {n["name"]: n["starred"] for n in listed} == {"a": False, "b": True}
+    assert "public/$fieldnotes/starred/alice@x.com" in db.read
+    assert not any(path.endswith("/bob") for path in db.read)
+
+
+def test_a_workspace_with_no_fieldnotes_reads_no_star_list():
+    db = _FakeFirestore({})
+    assert sd._get_fieldnotes(db, {"public"}, "alice", []) == []
+    assert db.read == ["public/$fieldnotes/items"]
 
 
 # ---------------------------------------------------------------------------

@@ -484,6 +484,8 @@ def _get_tasks(
 # scripts/move_notebooks_to_fieldnotes.py copied it across.)
 FIELDNOTES_DOC = "$fieldnotes"
 FIELDNOTES_SUBCOLLECTION = "items"
+FIELDNOTES_STARRED = "starred"
+WILDCARD_PRINCIPAL = "*"
 
 
 def _fieldnotes_visible(workspace: str, identity: str | None, grants: list) -> bool:
@@ -506,10 +508,55 @@ def _fieldnotes_visible(workspace: str, identity: str | None, grants: list) -> b
     )
 
 
+def _fieldnotes_editable(workspace: str, identity: str | None, grants: list) -> bool:
+    """Whether the caller may save fieldnotes in `workspace`, so the Studio
+    offers them the designer. control.opteryx's rule for PUT, answered from
+    the same grants: a WRITE-capable role over the WHOLE workspace. Only a
+    hint - control decides again on save."""
+    if not identity:
+        return False
+    from opteryx_access import can_perform_workspace_action
+    from opteryx_access import implicit_grants
+
+    return can_perform_workspace_action(list(grants) + list(implicit_grants(identity)), workspace, "WRITE")
+
+
+def _starred_fieldnotes(db, workspace: str, identity: str | None) -> set[str]:
+    """The fieldnote names the caller starred in `workspace`.
+
+    `{workspace}/$fieldnotes/starred/{principal}` holds `names`, written only
+    by control.opteryx. Keyed on the concrete identity; the wildcard
+    principal never reads one (a wildcard star would be everyone's)."""
+    if not identity:
+        return set()
+    from opteryx_access.patterns import normalize
+
+    principal = normalize(identity)
+    if principal == WILDCARD_PRINCIPAL:
+        return set()
+    snap = (
+        db.collection(workspace)
+        .document(FIELDNOTES_DOC)
+        .collection(FIELDNOTES_STARRED)
+        .document(principal)
+        .get()
+    )
+    return set((snap.to_dict() or {}).get("names") or []) if snap.exists else set()
+
+
 def _get_fieldnotes(
     db, workspace_ids: set[str], identity: str | None, grants: list
 ) -> list[dict]:
     """The fieldnotes the caller may see, for `Custom.Fieldnotes`.
+
+    Each entry: workspace, name, title, description, plus
+      reads      the datasets its query cells read, fully qualified
+                 (`workspace.collection.table`) - its lineage. A fieldnote
+                 only reads its own workspace, so this names nothing the
+                 caller can't already see listed.
+      can_edit   may the caller open it in the designer and save
+      starred    has the caller starred it
+    The star list is read only for workspaces that have fieldnotes.
 
     One subcollection read per visible workspace, not a collection-group query:
     `items` is too generic a name to group on, and a per-workspace read needs
@@ -528,9 +575,14 @@ def _get_fieldnotes(
             db.collection(workspace)
             .document(FIELDNOTES_DOC)
             .collection(FIELDNOTES_SUBCOLLECTION)
-            .select(["title", "description"])
+            .select(["title", "description", "reads"])
         )
-        for doc in items.stream():
+        docs = list(items.stream())
+        if not docs:
+            continue
+        can_edit = _fieldnotes_editable(workspace, identity, grants)
+        starred = _starred_fieldnotes(db, workspace, identity)
+        for doc in docs:
             data = doc.to_dict() or {}
             fieldnotes.append(
                 {
@@ -538,6 +590,9 @@ def _get_fieldnotes(
                     "name": doc.id,
                     "title": data.get("title") or doc.id,
                     "description": data.get("description") or "",
+                    "reads": [f"{workspace}.{dataset}" for dataset in data.get("reads") or []],
+                    "can_edit": can_edit,
+                    "starred": doc.id in starred,
                 }
             )
     fieldnotes.sort(key=lambda f: (f["workspace"], f["name"]))
