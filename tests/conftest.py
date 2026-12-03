@@ -152,6 +152,25 @@ def platform_mode_store(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def anonymous_policies_publish_nothing(monkeypatch):
+    """A tokenless request reads the policies issued to `anonymous` from Firestore
+    (app.auth.anonymous); never let it reach Firestore.
+
+    The claim's cache is seeded empty, so a tokenless caller holds only its
+    implicit `demo` read. Without this the outcome depended on the machine: with
+    GCP credentials the live store answered, and in CI (no credentials, by
+    design) every tokenless request was a 504 instead of the 401 under test.
+    Tests that exercise the store itself invalidate the cache first.
+    """
+    import time
+
+    from app.auth import anonymous
+
+    monkeypatch.setattr(anonymous, "_cached", [])
+    monkeypatch.setattr(anonymous, "_cached_at", time.monotonic())
+
+
+@pytest.fixture(autouse=True)
 def _isolate_process_caches():
     """Empty the process-wide caches around every test.
 

@@ -109,7 +109,9 @@ def dataset():
     directory = repo_root / "testdata" / DATASET_DIR
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
-    session = opteryx.session()
+    # A named user: `ANALYZE` is not a READ, and opteryx-access (0.2.20+) refuses
+    # an anonymous session everything but READ, whatever policies it carries.
+    session = opteryx.session(user="test-fixture")
     for index in range(0, len(ROWS), FILE_SIZE):
         morsel = next(
             iter(session.execute_to_morsels(_values_sql(ROWS[index : index + FILE_SIZE])))
