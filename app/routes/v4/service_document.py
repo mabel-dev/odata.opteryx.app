@@ -958,6 +958,27 @@ def get_service_document(
         # name, and there is no per-identity personal store to list.
         fieldnotes = _get_fieldnotes(db, workspace_ids, identity, caller_grants)
 
+        # The caller's policies without the ones published to `anonymous`, which
+        # every token carries alongside the caller's own (see
+        # without_anonymous_policies). A dataset readable under the full claim
+        # but not under this is one the caller sees only because it is public to
+        # the world -- labelled as such below, as the tokenless document labels
+        # it, so a client can tell published data from data granted to them.
+        from opteryx_access import GLOBAL_UNAUTHENTICATED_READ_POLICY
+
+        from app.auth.anonymous import anonymous_policy_claim
+        from app.auth.permissions import convert_policies_for_opteryx
+        from app.auth.permissions import without_anonymous_policies
+
+        own_policies = without_anonymous_policies(
+            access_policies_list, convert_policies_for_opteryx(anonymous_policy_claim())
+        )
+        own_grants = (
+            caller_grants
+            if len(own_policies) == len(access_policies_list)
+            else grants_from_policies(own_policies)
+        )
+
         # Filter datasets by read permission
         filtered_datasets: list[DatasetInfo] = []
 
@@ -972,6 +993,11 @@ def get_service_document(
             )
             if access is not None:
                 dataset.role, dataset.policy = access
+                if own_grants is not caller_grants and (
+                    read_access(own_policies, dataset.resource, identity, grants=own_grants)
+                    is None
+                ):
+                    dataset.policy = GLOBAL_UNAUTHENTICATED_READ_POLICY
                 filtered_datasets.append(dataset)
 
         # Every workspace the caller has any access to gets the virtual

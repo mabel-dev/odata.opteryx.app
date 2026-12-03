@@ -365,6 +365,38 @@ def read_access(
     return read_grant_for_relation(policies, relation)
 
 
+def without_anonymous_policies(
+    policies: List[Dict[str, str]], anonymous_policies: List[Dict[str, str]]
+) -> List[Dict[str, str]]:
+    """`policies` less every entry that is one of the policies issued to `anonymous`.
+
+    authenticate.opteryx adds the anonymous policies to every token it mints, as
+    bare `[role, pattern]` pairs indistinguishable from the caller's own grants.
+    What is left here is what the caller holds in their own right, so a relation
+    `read_access` allows under `policies` but not under this was reached only
+    because it is published to everyone -- the service document labels it so.
+
+    Matched on (role, pattern), the only things the token carries. A grant the
+    caller was issued on exactly a published pattern is removed with it; that
+    only relabels a relation anyone may read anyway.
+    """
+    published = {
+        (p.get("role"), _pattern_for_matching(p["pattern"]))
+        for p in anonymous_policies
+        if p.get("role") and p.get("pattern")
+    }
+    if not published:
+        return policies
+    return [
+        p
+        for p in policies
+        if not (
+            p.get("pattern")
+            and (p.get("role"), _pattern_for_matching(p["pattern"])) in published
+        )
+    ]
+
+
 def anonymous_may_read(claims: Dict[str, Any], relation: str) -> bool:
     """Whether a caller with no credentials at all may read `relation`.
 
