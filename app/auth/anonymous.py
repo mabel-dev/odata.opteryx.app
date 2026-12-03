@@ -2,7 +2,7 @@
 
 A policy issued to the principal `anonymous` (`opteryx_access.ANONYMOUS_PRINCIPAL`)
 publishes data to anyone with an internet connection -- the wrenchy-bench results
-in `opteryx.benchmarks`, say, read by public notebooks. authenticate.opteryx adds
+in `opteryx.benchmarks`, say, read by public fieldnotes. authenticate.opteryx adds
 those policies to every token it mints. A request with NO token never reaches
 authenticate, and this service is the only one that serves such requests, so it
 reads the same rows itself and hands them to `require_authentication` as the

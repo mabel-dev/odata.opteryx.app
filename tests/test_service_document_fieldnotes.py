@@ -95,7 +95,7 @@ class _FakeFirestore:
 def test_lists_visible_fieldnotes_sorted_with_titles():
     db = _FakeFirestore(
         {
-            "demo/$notebooks/items": [
+            "demo/$fieldnotes/items": [
                 _Doc("cve", {"title": "CVE lookup", "description": "One CVE."}),
                 _Doc("arrivals", {}),
             ],
@@ -111,18 +111,18 @@ def test_lists_visible_fieldnotes_sorted_with_titles():
 
 
 def test_never_reads_a_workspace_the_caller_cannot_see():
-    db = _FakeFirestore({"erp/$notebooks/items": [_Doc("secret", {"title": "Secret"})]})
+    db = _FakeFirestore({"erp/$fieldnotes/items": [_Doc("secret", {"title": "Secret"})]})
 
     assert sd._get_fieldnotes(db, {"erp", "public"}, "alice", []) == []
-    assert db.read == ["public/$notebooks/items"]
+    assert db.read == ["public/$fieldnotes/items"]
 
 
 def test_fetches_only_the_listing_fields_never_the_definition():
-    db = _FakeFirestore({"public/$notebooks/items": [_Doc("a", {"title": "A"})]})
+    db = _FakeFirestore({"public/$fieldnotes/items": [_Doc("a", {"title": "A"})]})
 
     sd._get_fieldnotes(db, {"public"}, "alice", [])
 
-    assert db.selected == [("public/$notebooks/items", ["title", "description"])]
+    assert db.selected == [("public/$fieldnotes/items", ["title", "description"])]
 
 
 # ---------------------------------------------------------------------------
@@ -178,3 +178,13 @@ def test_an_anonymous_document_carries_them_too(monkeypatch):
     assert doc["Custom.Fieldnotes"] == []
     assert seen["identity"] is None
     assert "demo" in seen["ids"]
+
+
+def test_fieldnotes_is_an_allowed_origin_and_the_retired_hosts_are_not():
+    """opteryx.app#573: notebooks.opteryx.app and demo.opteryx.app only 301
+    to fieldnotes.opteryx.app, so only it runs queries from a browser."""
+    from app.middleware.cors import CORS_ORIGINS
+
+    assert "https://fieldnotes.opteryx.app" in CORS_ORIGINS
+    assert "https://notebooks.opteryx.app" not in CORS_ORIGINS
+    assert "https://demo.opteryx.app" not in CORS_ORIGINS

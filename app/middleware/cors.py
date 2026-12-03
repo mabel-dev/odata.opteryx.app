@@ -25,15 +25,15 @@ logger = get_logger()
 
 CORS_ORIGINS = [
     "https://opteryx.app",
-    "https://demo.opteryx.app",
     "http://127.0.0.1:8000",
     "http://localhost:8000",
     # Docs site "Try it" panel calls this service from the browser
     "https://docs.opteryx.app",
-    # Notebooks (notebooks.opteryx.app) run their queries from the browser,
-    # anonymously, against the demo workspace only.
-    "https://notebooks.opteryx.app",
-    "http://127.0.0.1:3000",  # docs-site `npm run dev`, notebooks serve.py
+    # Fieldnotes run their queries from the reader's browser, with the
+    # reader's token (or none, for `demo`). notebooks.opteryx.app and
+    # demo.opteryx.app only redirect there now (opteryx.app#573).
+    "https://fieldnotes.opteryx.app",
+    "http://127.0.0.1:3000",  # docs-site `npm run dev`, fieldnotes serve.py
     "http://localhost:3000",
 ]
 

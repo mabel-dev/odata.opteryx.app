@@ -478,10 +478,11 @@ def _get_tasks(
 
 # A fieldnote (formerly "notebook", renamed by mabel-dev/opteryx.app#573) is a
 # live, read-only page over data, run in the reader's browser by
-# notebooks.opteryx. control.opteryx owns its definition and stores it beside
-# the workspace's other `$` documents. The storage name keeps the old word
-# until #573 moves it; this constant is the one place here that knows it.
-FIELDNOTES_DOC = "$notebooks"
+# fieldnotes.opteryx.app. control.opteryx owns its definition and stores it
+# beside the workspace's other `$` documents; this constant is the one place
+# here that knows where. (Until #573 it was `$notebooks`; control.opteryx's
+# scripts/move_notebooks_to_fieldnotes.py copied it across.)
+FIELDNOTES_DOC = "$fieldnotes"
 FIELDNOTES_SUBCOLLECTION = "items"
 
 
