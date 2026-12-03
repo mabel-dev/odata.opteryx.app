@@ -205,6 +205,7 @@ def test_a_firestore_failure_does_not_fail_the_document(no_soft_delete_check):
 def _serve(monkeypatch, task_docs, claims, workspace_datasets=()):
     db = FakeFirestore(task_docs)
     monkeypatch.setattr(sd, "_get_firestore_client", lambda **kwargs: db)
+    monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, grants: [])
     monkeypatch.setattr(sd, "_get_personal_datasets", lambda db, identity: [])
     monkeypatch.setattr(sd, "_get_workspace_datasets", lambda db, ids, **_kw: list(workspace_datasets))
     monkeypatch.setattr(sd, "_drop_unlistable_workspaces", lambda db, ids, **_kw: ids)

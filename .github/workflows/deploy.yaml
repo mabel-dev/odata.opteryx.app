@@ -179,3 +179,9 @@ jobs:
             echo ""
             echo "The failed revision \`${{ steps.canary.outputs.revision }}\` keeps the \`canary\` tag at ${{ steps.canary.outputs.url }} for inspection."
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Record SBOM (opteryx.app#583)
+        uses: mabel-dev/.github/actions/sbom-record@5491fda5b20a431f86e739e5f0aff5cf0de358bb
+        with:
+          image: ${{ steps.push.outputs.image }}
+          workload: //run.googleapis.com/projects/${{ env.PROJECT_ID }}/locations/${{ env.REGION }}/services/${{ env.CLOUD_RUN_SERVICE }}

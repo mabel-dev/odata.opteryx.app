@@ -1835,7 +1835,7 @@ def read_dataset(
     # billing account is unknown, and Opteryx leaves unlisted relations unfiltered.
     visibility_filters = visibility_filters_from_claims(claims)
 
-    if identity is None and not anonymous_may_read(table_name):
+    if identity is None and not anonymous_may_read(claims, table_name):
         raise HTTPException(
             status_code=401,
             detail="Missing or invalid credentials",
@@ -2347,7 +2347,7 @@ def dataset_metadata(
 
     from app.auth.permissions import anonymous_may_read
 
-    if identity is None and not anonymous_may_read(table_name):
+    if identity is None and not anonymous_may_read(claims, table_name):
         raise HTTPException(status_code=401, detail="Missing or invalid credentials")
 
     from app.auth.permissions import entitlements_from_claims

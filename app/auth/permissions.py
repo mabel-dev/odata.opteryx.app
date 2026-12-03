@@ -365,9 +365,14 @@ def read_access(
     return read_grant_for_relation(policies, relation)
 
 
-def anonymous_may_read(relation: str) -> bool:
-    """Whether a caller with no credentials at all may read `relation`."""
-    return read_access([], relation, None) is not None
+def anonymous_may_read(claims: Dict[str, Any], relation: str) -> bool:
+    """Whether a caller with no credentials at all may read `relation`.
+
+    `claims` are the tokenless caller's, as `require_authentication` built them:
+    their `policies` are the policies issued to `anonymous` (see
+    app.auth.anonymous). Without them only `demo` would be readable.
+    """
+    return read_access(get_access_policies_from_claims(claims), relation, None) is not None
 
 
 def _pattern_for_matching(pattern: str) -> str:

@@ -35,6 +35,7 @@ def test_service_document_includes_views(monkeypatch):
     # No Firestore in tests: hand the endpoint a placeholder client so it gets
     # past the connectivity check -- the dataset lookups below never use it.
     monkeypatch.setattr(sd, "_get_firestore_client", lambda **kwargs: object())
+    monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, grants: [])
     # Patch retrieval functions
     monkeypatch.setattr(sd, "_get_personal_datasets", lambda db, identity: [])
     monkeypatch.setattr(sd, "_get_workspace_datasets", lambda db, ids: [table, view])
@@ -63,6 +64,7 @@ def test_service_document_includes_views(monkeypatch):
 
 def _service_document_names(monkeypatch, policies):
     monkeypatch.setattr(sd, "_get_firestore_client", lambda **kwargs: object())
+    monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, grants: [])
     monkeypatch.setattr(sd, "_get_personal_datasets", lambda db, identity: [])
     monkeypatch.setattr(sd, "_get_workspace_datasets", lambda db, ids: [])
     monkeypatch.setattr(sd, "_get_tasks", lambda db, ids, **_kw: [])

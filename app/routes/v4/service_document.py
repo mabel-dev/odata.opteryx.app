@@ -476,6 +476,73 @@ def _get_tasks(
     return results
 
 
+# A fieldnote (formerly "notebook", renamed by mabel-dev/opteryx.app#573) is a
+# live, read-only page over data, run in the reader's browser by
+# notebooks.opteryx. control.opteryx owns its definition and stores it beside
+# the workspace's other `$` documents. The storage name keeps the old word
+# until #573 moves it; this constant is the one place here that knows it.
+FIELDNOTES_DOC = "$notebooks"
+FIELDNOTES_SUBCOLLECTION = "items"
+
+
+def _fieldnotes_visible(workspace: str, identity: str | None, grants: list) -> bool:
+    """Whether the caller may see the fieldnotes in `workspace` listed.
+
+    THE ONE PLACE that decides it, so per-fieldnote permissions can replace
+    it without touching the listing. Today's rule is control.opteryx's for
+    reading them (`can_read_workspace`): anyone who can READ the workspace,
+    however narrowly - a reader of one collection sees the workspace's
+    fieldnotes. Answered by opteryx-access from the same implicit and issued
+    grants the engine enforces with, so `demo` is visible with no identity,
+    `public` to anyone signed in, and nothing else without a grant.
+    """
+    from opteryx_access import action_allowed_for_role
+    from opteryx_access import workspace_roles
+
+    return any(
+        action_allowed_for_role(role, "READ")
+        for role in workspace_roles(workspace, identity, grants)
+    )
+
+
+def _get_fieldnotes(
+    db, workspace_ids: set[str], identity: str | None, grants: list
+) -> list[dict]:
+    """The fieldnotes the caller may see, for `Custom.Fieldnotes`.
+
+    One subcollection read per visible workspace, not a collection-group query:
+    `items` is too generic a name to group on, and a per-workspace read needs
+    no index. Only the listing fields are fetched - a stored definition can be
+    256KB, and the tree needs none of it.
+
+    A fieldnote is not an EntitySet: it holds no rows and sits beside the
+    workspace's collections, not inside one, so it rides beside `value` the way
+    `Custom.Favourites` does rather than as an entry clients must skip.
+    """
+    fieldnotes = []
+    for workspace in sorted(workspace_ids):
+        if not _fieldnotes_visible(workspace, identity, grants):
+            continue
+        items = (
+            db.collection(workspace)
+            .document(FIELDNOTES_DOC)
+            .collection(FIELDNOTES_SUBCOLLECTION)
+            .select(["title", "description"])
+        )
+        for doc in items.stream():
+            data = doc.to_dict() or {}
+            fieldnotes.append(
+                {
+                    "workspace": workspace,
+                    "name": doc.id,
+                    "title": data.get("title") or doc.id,
+                    "description": data.get("description") or "",
+                }
+            )
+    fieldnotes.sort(key=lambda f: (f["workspace"], f["name"]))
+    return fieldnotes
+
+
 def _starred_workspaces(db, workspace_ids: set[str], identity: str) -> list[str]:
     """Which of `workspace_ids` the caller has starred, for `Custom.Favourites`.
 
@@ -747,17 +814,30 @@ def get_service_document(
     if identity is None:
         # Anonymous callers (no Authorization header at all — see
         # app.auth.deps.require_authentication) see what opteryx-access lets a
-        # caller with no identity read: the `demo` workspace. The library names
-        # the workspaces to fetch (a superset) and decides each dataset in them.
+        # caller with no identity read: the `demo` workspace, plus whatever has
+        # been published to `anonymous` (the tokenless claim's `policies`, see
+        # app.auth.anonymous). Those name the workspaces to fetch (a superset),
+        # and the library decides each dataset in them.
         #
         # NOT passed through `_drop_unlistable_workspaces`: `demo` is unlisted
         # for signed-in catalogs, but it is the whole of the anonymous one.
-        anonymous_workspaces = set(implicitly_readable_workspaces(None))
+        from app.auth.permissions import accessible_workstreams
+        from app.auth.permissions import get_access_policies_from_claims
+        from app.auth.permissions import grants_from_policies
+
+        anonymous_policies = get_access_policies_from_claims(claims)
+        anonymous_grants = grants_from_policies(anonymous_policies)
+        anonymous_workspaces = set(implicitly_readable_workspaces(None)) | accessible_workstreams(
+            anonymous_policies
+        )
         all_datasets = _get_workspace_datasets(db, anonymous_workspaces, include_unlisted=True)
         all_datasets.extend(_get_tasks(db, anonymous_workspaces, include_unlisted=True))
+        fieldnotes = _get_fieldnotes(db, anonymous_workspaces, None, anonymous_grants)
         filtered_datasets = []
         for dataset in all_datasets:
-            access = read_access([], dataset.resource, None, grants=[])
+            access = read_access(
+                anonymous_policies, dataset.resource, None, grants=anonymous_grants
+            )
             if access is not None:
                 dataset.role, dataset.policy = access
                 filtered_datasets.append(dataset)
@@ -818,6 +898,9 @@ def get_service_document(
         # personal tasks are discovered; every other identity's are dropped
         # below, by the same rule that drops their datasets.
         all_datasets.extend(_get_tasks(db, workspace_ids | {"personal"}))
+        # `personal` is NOT added here: fieldnotes are stored per workspace
+        # name, and there is no per-identity personal store to list.
+        fieldnotes = _get_fieldnotes(db, workspace_ids, identity, caller_grants)
 
         # Filter datasets by read permission
         filtered_datasets: list[DatasetInfo] = []
@@ -889,6 +972,10 @@ def get_service_document(
         "@odata.context": "/api/v4/$metadata",
         "value": entity_sets,
     }
+    # Present for every caller, EMPTY and anonymous included: unlike stars,
+    # an anonymous reader can have fieldnotes to see (`demo`'s, and whatever
+    # is published to `anonymous`). See _get_fieldnotes.
+    document["Custom.Fieldnotes"] = fieldnotes
     # Present for every authenticated caller, EMPTY included: an empty list is
     # a real answer ("nothing starred") and lets a client discard stars it
     # remembered from another device the caller has since unstarred on. Only

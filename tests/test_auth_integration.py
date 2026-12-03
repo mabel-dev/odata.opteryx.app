@@ -5,10 +5,15 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth.anonymous import anonymous_policy_claim
 from app.auth.permissions import anonymous_may_read
 from app.main import service
 
 client = TestClient(service)
+
+
+def _anonymous_claims():
+    return {"identity": None, "policies": anonymous_policy_claim()}
 
 
 class TestAuthentication:
@@ -58,7 +63,7 @@ class TestPermissionFiltering:
         assert response.status_code == 200
         names = [entry["name"] for entry in response.json()["value"]]
         assert names, "anonymous callers should see the demo datasets"
-        assert [name for name in names if not anonymous_may_read(name)] == []
+        assert [name for name in names if not anonymous_may_read(_anonymous_claims(), name)] == []
 
     @pytest.mark.requires_catalog
     def test_anonymous_metadata_describes_only_anonymous_readable(self):
@@ -67,7 +72,7 @@ class TestPermissionFiltering:
         assert response.status_code == 200
         names = re.findall(r'Term="Custom.Resource" String="([^"]+)"', response.text)
         assert names, "anonymous callers should see the demo datasets"
-        assert [name for name in names if not anonymous_may_read(name)] == []
+        assert [name for name in names if not anonymous_may_read(_anonymous_claims(), name)] == []
 
     def test_data_endpoint_requires_auth(self):
         """Test that data endpoints require authentication."""

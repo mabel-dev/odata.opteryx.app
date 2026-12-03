@@ -955,14 +955,25 @@ def get_edmx_metadata(request: Request) -> Any:
         # Anonymous callers (no Authorization header at all — see
         # app.auth.deps.require_authentication) see what opteryx-access lets a
         # caller with no identity read -- the same set, by the same decision,
-        # as the service document's anonymous listing.
-        anonymous_workspaces = set(implicitly_readable_workspaces(None))
+        # as the service document's anonymous listing. That is `demo` (implicit)
+        # plus whatever has been published to `anonymous`, which arrives as the
+        # tokenless claim's `policies`.
+        from app.auth.permissions import accessible_workstreams
+        from app.auth.permissions import get_access_policies_from_claims
+        from app.auth.permissions import grants_from_policies
+
+        anonymous_policies = get_access_policies_from_claims(claims)
+        anonymous_grants = grants_from_policies(anonymous_policies)
+        anonymous_workspaces = set(implicitly_readable_workspaces(None)) | accessible_workstreams(
+            anonymous_policies
+        )
         all_datasets = _get_workspace_datasets(db, anonymous_workspaces)
         all_datasets.extend(_get_tasks(db, anonymous_workspaces))
         filtered_datasets = [
             dataset
             for dataset in all_datasets
-            if read_access([], dataset.resource, None, grants=[]) is not None
+            if read_access(anonymous_policies, dataset.resource, None, grants=anonymous_grants)
+            is not None
         ]
     else:
         # Determine access policies from JWT "policies" claim (do not rely on a "permissions" key).

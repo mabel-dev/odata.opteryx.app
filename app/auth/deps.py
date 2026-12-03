@@ -228,10 +228,13 @@ def require_authentication(
     Stores claims in request.state for use by endpoints.
 
     A request with no Authorization header at all is let through as anonymous
-    (identity=None, no policies) rather than rejected here — this lets the
-    `demo` workspace stay reachable with zero credentials (opteryx-access
-    decides what an anonymous caller may read; see
-    app.auth.permissions.anonymous_may_read). A request that DOES send
+    rather than rejected here: identity=None, and as its `policies` claim the
+    policies issued to the principal `anonymous` (see app.auth.anonymous) --
+    what authenticate.opteryx adds to every token, read here because a
+    tokenless request never reaches authenticate. This service is the only one
+    that serves requests without a token. opteryx-access decides what an
+    anonymous caller may read from that claim: the `demo` workspace implicitly,
+    and whatever has been published to `anonymous`, READ only. A request that DOES send
     credentials, even if malformed, is still rejected: only omitting auth
     entirely counts as "anonymous". Every endpoint is responsible for refusing
     an anonymous caller whatever opteryx-access does not let one read.
@@ -241,7 +244,13 @@ def require_authentication(
     of the event loop.
     """
     if not authorization:
-        claims = {"identity": None, "policies": [], "billing_account": None}
+        from app.auth.anonymous import anonymous_policy_claim
+
+        claims = {
+            "identity": None,
+            "policies": anonymous_policy_claim(),
+            "billing_account": None,
+        }
         request.state.claims = claims
         return claims
 
