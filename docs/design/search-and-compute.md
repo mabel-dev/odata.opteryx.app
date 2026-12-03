@@ -5,10 +5,31 @@ including the v1 scope decision to reject it combined with `$apply`. See
 [expression_parser.py](../../app/odata/expression_parser.py)'s `parse_compute`,
 [odata_to_logical_plan.py](../../app/odata/odata_to_logical_plan.py)'s
 `_add_compute_node`, and [tests/test_compute_execution.py](../../tests/test_compute_execution.py).
-`$search` is still draft/not started — it still returns `501 Not Implemented`
-(deliberately — see [tests/test_unsupported_options.py](../../tests/test_unsupported_options.py)
-and [tests/test_minimum_conformance.py](../../tests/test_minimum_conformance.py),
-item 7). §1 below is the design to replace that 501 with real support.
+`$search` is implemented (2026-12-03), but NOT as §1 below drafts it. §1 is
+kept as the record of the options considered; the ruling that replaced it:
+
+- **Column scope — one declared column, a table property.** The owner names it
+  with `ALTER TABLE t SET TBLPROPERTIES ('search_column' = '<text column>')`
+  (opteryx-core plans and binds it, checking the column exists and is text;
+  opteryx-catalog stores it as `properties.search_column` on the dataset
+  document). Not type-derived over every string column, and not a per-column
+  schema flag. A dataset with no search column refuses `$search` (400, naming
+  the ALTER TABLE).
+- **Matching — the engine's `MATCH (column) AGAINST (text)`**, embedding
+  similarity, not an OR-tree of `LIKE`. ANDed with `$filter`; without `$orderby`
+  the rows are ranked by `COSINE_SIMILARITY` descending (service-defined order).
+- **Grammar — words and quoted phrases join into one search text;** `AND`, `OR`,
+  `NOT` and parentheses are refused (400), and `$metadata` advertises
+  `Capabilities.SearchRestrictions` with those as `UnsupportedExpressions`.
+- **Not combined with `$apply`** (400), as with `$compute`.
+- **`match_threshold=<0..1>`**, a custom query option valid only with `$search`,
+  sets the session's `match_threshold` (through `SET`) for the row and count plans;
+  absent, the engine default applies.
+
+See [expression_parser.py](../../app/odata/expression_parser.py)'s `parse_search`,
+[odata_to_logical_plan.py](../../app/odata/odata_to_logical_plan.py)'s
+`_add_search_node`/`_add_search_rank_node`, and
+[tests/test_search_execution.py](../../tests/test_search_execution.py).
 
 **Repos involved:** `odata.opteryx` (this repo) for both features; `opteryx-core`
 only if we choose to build the Phase 2 native `$search` primitive described

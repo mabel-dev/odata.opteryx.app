@@ -48,6 +48,11 @@ def _get_lexer_and_parser():
 # a letter or underscore, then letters/digits/underscores.
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+# A `$search` token: a "phrase" (backslash escapes `"` and `\`), a bare word, or
+# anything else -- a parenthesis or an unterminated quote -- which is refused.
+_SEARCH_TOKEN = re.compile(r'"((?:[^"\\]|\\.)+)"|([^\s()"]+)|(\S)')
+_SEARCH_ESCAPE = re.compile(r"\\(.)")
+
 
 def _split_top_level(text: str, sep: str) -> List[str]:
     """Split `text` on `sep`, ignoring any occurrence inside `()` or a quoted
@@ -387,4 +392,27 @@ class ODataExpressionParser:
         
         # Split by comma and strip whitespace
         return [col.strip() for col in select_cols.split(",")]
+
+    def parse_search(self, search_expr: str) -> str:
+        """The text a `$search` matches, from its words and quoted phrases.
+
+        The dataset's search column is matched by embedding similarity to the
+        whole text, so words and phrases simply join. The grammar's operators
+        (AND, OR, NOT, parentheses) promise boolean matching this does not do,
+        and are refused rather than read as words.
+        """
+        terms = []
+        for phrase, word, other in _SEARCH_TOKEN.findall(search_expr):
+            if other:
+                raise ValueError(
+                    f"$search does not support `{other}`: it matches by similarity to the "
+                    "whole text, so give words or \"quoted phrases\" only."
+                )
+            if word in ("AND", "OR", "NOT"):
+                raise ValueError(
+                    f"$search does not support `{word}`: it matches by similarity to the "
+                    "whole text, not by boolean terms. Drop the operator."
+                )
+            terms.append(_SEARCH_ESCAPE.sub(r"\1", phrase) if phrase else word)
+        return " ".join(terms)
 

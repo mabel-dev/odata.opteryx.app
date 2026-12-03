@@ -70,6 +70,15 @@ def _metadata_workers() -> int:
 # is duplicated rather than imported so this module stays importable without the
 # catalog package (several tests load it against stubs).
 MATERIALIZED_VIEW_DATASET_TYPE = "materialized_view"
+
+CAPABILITIES_VOCABULARY_URI = (
+    "https://oasis-tcs.github.io/odata-vocabularies/vocabularies/Org.OData.Capabilities.V1.xml"
+)
+# $search matches by similarity to the whole text: no boolean operators, no
+# grouping. Phrases are accepted (their words join the text).
+UNSUPPORTED_SEARCH_EXPRESSIONS = " ".join(
+    f"Capabilities.SearchExpressions/{flag}" for flag in ("AND", "OR", "NOT", "group")
+)
 MATERIALIZED_VIEW_SOURCE = "MaterializedView"
 
 
@@ -184,6 +193,7 @@ class DatasetInfo:
         statement_id: str | None = None,
         inline_schema: list | None = None,
         doc_ref=None,
+        search_column: str | None = None,
     ):
         self.resource = resource
         self.workspace = workspace
@@ -206,6 +216,9 @@ class DatasetInfo:
         #: The Firestore reference this document came from, so the schema or
         #: statement subcollection can be addressed without reconstructing a path.
         self.doc_ref = doc_ref
+        #: The `search_column` table property: the column `$search` matches, or
+        #: None when the owner declared none and the entity set is not searchable.
+        self.search_column = search_column
 
 
 def _query_collection_group(
@@ -327,6 +340,7 @@ def _query_collection_group(
                         statement_id=data.get("statement-id"),
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
+                        search_column=(data.get("properties") or {}).get("search_column"),
                     )
                 )
             except Exception:
@@ -366,6 +380,7 @@ def _get_personal_datasets(db, identity: str) -> list[DatasetInfo]:
                         statement_id=data.get("statement-id"),
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
+                        search_column=(data.get("properties") or {}).get("search_column"),
                     )
                 )
             except Exception:
@@ -1091,6 +1106,18 @@ def get_edmx_metadata(request: Request) -> Any:
     # Root element
     edmx = ET.Element("{" + NS_EDMX + "}Edmx", attrib={"Version": "4.0", "xmlns:edmx": NS_EDMX})
 
+    # The Capabilities vocabulary, for SearchRestrictions below.
+    capabilities = ET.SubElement(
+        edmx,
+        "{" + NS_EDMX + "}Reference",
+        attrib={"Uri": CAPABILITIES_VOCABULARY_URI},
+    )
+    ET.SubElement(
+        capabilities,
+        "{" + NS_EDMX + "}Include",
+        attrib={"Namespace": "Org.OData.Capabilities.V1", "Alias": "Capabilities"},
+    )
+
     # DataServices
     data_services = ET.SubElement(edmx, "{" + NS_EDMX + "}DataServices")
 
@@ -1237,6 +1264,27 @@ def get_edmx_metadata(request: Request) -> Any:
             "{" + NS_EDM + "}Annotation",
             attrib={"Term": "Custom.SourceType", "String": dataset.source},
         )
+
+        # Stated for every set: an absent SearchRestrictions means "searchable".
+        search = ET.SubElement(
+            ET.SubElement(
+                entity_set,
+                "{" + NS_EDM + "}Annotation",
+                attrib={"Term": "Capabilities.SearchRestrictions"},
+            ),
+            "{" + NS_EDM + "}Record",
+        )
+        ET.SubElement(
+            search,
+            "{" + NS_EDM + "}PropertyValue",
+            attrib={"Property": "Searchable", "Bool": str(dataset.search_column is not None).lower()},
+        )
+        if dataset.search_column is not None:
+            ET.SubElement(
+                search,
+                "{" + NS_EDM + "}PropertyValue",
+                attrib={"Property": "UnsupportedExpressions", "EnumMember": UNSUPPORTED_SEARCH_EXPRESSIONS},
+            )
 
         # Add last-modified annotation if available: the catalog snapshot read
         # alongside the schema above, falling back to the Firestore doc timestamp

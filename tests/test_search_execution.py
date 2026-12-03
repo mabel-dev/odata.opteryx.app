@@ -1,0 +1,167 @@
+"""$search (OData v4.01 §11.2.5.6) over a dataset's declared search column.
+
+The owner declares the column with
+`ALTER TABLE t SET TBLPROPERTIES ('search_column' = '<text column>')`; $search
+MATCHes it (embedding similarity, the engine's `MATCH ... AGAINST`), ANDed with
+$filter, and without $orderby ranks the rows most similar first. Plan tests run
+through execute_odata_query against the built-in $planets dataset, offline; the
+handler tests stand in for the one Firestore read that finds the column.
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.odata.expression_parser import ODataExpressionParser
+from app.routes.v4 import interface
+from app.routes.v4.interface import execute_odata_query
+
+TABLE = "$planets"
+SEARCH = ("name", "Mars")
+
+
+def _rows(result):
+    return json.loads(result["value_bytes"])
+
+
+class TestParseSearch:
+    def setup_method(self):
+        self.parse = ODataExpressionParser().parse_search
+
+    def test_words_and_phrases_join(self):
+        assert self.parse('red "big bicycle" blue') == "red big bicycle blue"
+
+    def test_phrase_escapes(self):
+        assert self.parse(r'"say \"hi\" \\ there"') == 'say "hi" \\ there'
+
+    @pytest.mark.parametrize(
+        "text, refused",
+        [
+            ("red AND blue", "AND"),
+            ("red OR blue", "OR"),
+            ("NOT red", "NOT"),
+            ("(red blue)", "("),
+            ('"red', '"'),
+        ],
+    )
+    def test_operators_are_refused(self, text, refused):
+        with pytest.raises(ValueError, match=f"does not support `\\{refused}`" if refused == "(" else f"`{refused}`"):
+            self.parse(text)
+
+
+class TestSearchPlan:
+    def test_matches_and_ranks_most_similar_first(self):
+        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH))
+        assert rows and rows[0]["name"] == "Mars"
+
+    def test_rank_column_is_carried_but_not_returned(self):
+        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, select_cols="id"))
+        assert rows[0] == {"id": 4}
+
+    def test_orderby_replaces_the_ranking(self):
+        ranked = _rows(execute_odata_query(table_name=TABLE, search=SEARCH))
+        ordered = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, orderby_expr="id desc"))
+        assert [r["id"] for r in ordered] == sorted((r["id"] for r in ranked), reverse=True)
+
+    def test_filter_is_anded(self):
+        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, filter_expr="id ne 4"))
+        assert all(r["name"] != "Mars" for r in rows)
+
+    def test_count_counts_the_matches(self):
+        result = execute_odata_query(table_name=TABLE, search=SEARCH, count_requested=True)
+        assert result["total_count"] == result["row_count"]
+        assert result["total_count"] < 9
+
+    @pytest.mark.parametrize("threshold, matches", [(0.0, 5), (None, 1), (0.99, 0)])
+    def test_threshold_sets_how_close_a_match_is(self, threshold, matches):
+        result = execute_odata_query(
+            table_name=TABLE, search=("name", "Mars planet"), match_threshold=threshold, count_requested=True
+        )
+        assert result["row_count"] == matches
+        assert result["total_count"] == matches
+
+    def test_apply_is_refused(self):
+        with pytest.raises(ValueError, match=r"\$apply"):
+            execute_odata_query(
+                table_name=TABLE, search=SEARCH, apply_expr="aggregate($count as Count)"
+            )
+
+
+class _Dataset:
+    def __init__(self, data):
+        self.data = data
+        self.path = []
+
+    def collection(self, name):
+        self.path.append(name)
+        return self
+
+    document = collection
+
+    def get(self):
+        return SimpleNamespace(exists=self.data is not None, to_dict=lambda: self.data)
+
+
+class TestSearchHandler:
+    def _serve(self, monkeypatch, data):
+        store = _Dataset(data)
+        calls = []
+        monkeypatch.setattr(interface, "_get_firestore_client", lambda **kw: store)
+        monkeypatch.setattr(
+            interface,
+            "execute_odata_query",
+            lambda **kw: calls.append(kw) or {
+                "value_bytes": b"[]", "row_count": 0, "col_names": [], "total_count": None,
+                "has_more_rows": False, "took_ms": 0, "committed_at": None, "snapshot_id": None,
+            },
+        )
+        return store, calls
+
+    def test_declared_column_is_searched(self, authenticated_client, monkeypatch):
+        store, calls = self._serve(monkeypatch, {"properties": {"search_column": "body"}})
+        response = authenticated_client.get('/api/v4/ws/coll/notes?$search=slow "on battery"')
+        assert response.status_code == 200, response.text
+        assert store.path == ["ws", "coll", "datasets", "notes"]
+        assert calls[0]["search"] == ("body", "slow on battery")
+
+    @pytest.mark.parametrize("data", [None, {}, {"properties": {"other": "x"}}])
+    def test_undeclared_column_is_refused(self, authenticated_client, monkeypatch, data):
+        _, calls = self._serve(monkeypatch, data)
+        response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow")
+        assert response.status_code == 400
+        assert "SET TBLPROPERTIES ('search_column'" in response.json()["error"]["message"]
+        assert calls == []
+
+    def test_threshold_reaches_the_query(self, authenticated_client, monkeypatch):
+        _, calls = self._serve(monkeypatch, {"properties": {"search_column": "body"}})
+        response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow&match_threshold=0.2")
+        assert response.status_code == 200, response.text
+        assert calls[0]["match_threshold"] == 0.2
+
+    @pytest.mark.parametrize(
+        "query, message",
+        [
+            ("match_threshold=0.2", "there is no $search"),
+            ("$search=slow&match_threshold=1.5", "from 0 to 1"),
+            ("$search=slow&match_threshold=-0.1", "from 0 to 1"),
+            ("$search=slow&match_threshold=nan", "from 0 to 1"),
+            ("$search=slow&match_threshold=high", "from 0 to 1"),
+            ("$search=slow&match_threshold=0.2&match_threshold=0.3", "Multiple parameters"),
+        ],
+    )
+    def test_threshold_refusals(self, client, query, message):
+        response = client.get(f"/api/v4/ws/coll/notes?{query}")
+        assert response.status_code == 400
+        assert message in response.json()["error"]["message"]
+
+    def test_syntax_is_refused_before_the_catalog(self, client):
+        response = client.get("/api/v4/ws/coll/notes?$search=a OR b")
+        assert response.status_code == 400
+        assert "`OR`" in response.json()["error"]["message"]
+
+    def test_blank_search_is_absent(self, authenticated_client, monkeypatch):
+        _, calls = self._serve(monkeypatch, None)
+        response = authenticated_client.get("/api/v4/ws/coll/notes?$search=%20&$top=1")
+        assert response.status_code == 200
+        assert calls[0]["search"] is None

@@ -80,6 +80,7 @@ from app.odata.content_negotiation import MEDIA_CSV
 from app.odata.content_negotiation import _accepts
 from app.odata.content_negotiation import require_acceptable
 from opteryx_shared_services.config import get_config
+from app.odata.expression_parser import ODataExpressionParser
 from app.odata.odata_to_logical_plan import ODataLogicalPlanBuilder
 from app.odata.plan_optimizer import ODataLogicalPlanOptimizer
 from app.odata.version_selector import label_to_version_kwargs
@@ -183,6 +184,34 @@ def _external_catalog_stub(workstream: str, collection: str, dataset: str) -> di
     except Exception:
         return None
     return data if data.get("external-catalog") else None
+
+def _search_column(workstream: str, collection: str, dataset: str) -> str:
+    """The column `$search` matches: the dataset's `search_column` table property.
+
+    One document read, made only for a request that searches. The owner declares
+    the column with ALTER TABLE ... SET TBLPROPERTIES; without one there is
+    nothing to search, and the request is refused rather than searching some
+    column the owner never chose.
+    """
+    db = _get_firestore_client(database=_firestore_database())
+    if db is None:
+        raise HTTPException(status_code=503, detail="catalog unavailable: cannot read the search column")
+    document = (
+        db.collection(workstream).document(collection).collection("datasets").document(dataset).get()
+    )
+    properties = (document.to_dict() or {}).get("properties") or {} if document.exists else {}
+    column = properties.get("search_column")
+    if column is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"`{workstream}.{collection}.{dataset}` has no search column, so $search has "
+                f"nothing to match. Its owner declares one with `ALTER TABLE "
+                f"{workstream}.{collection}.{dataset} SET TBLPROPERTIES ('search_column' = '<text column>')`."
+            ),
+        )
+    return column
+
 
 def _merge_column_statistics(col_metadata: dict, description) -> None:
     """Fold a `describe()` result into the per-column metadata the renderer reads.
@@ -1197,6 +1226,7 @@ def _execute_count_query(
     visibility_filters=None,
     version: Optional[int] = None,
     version_tag: Optional[str] = None,
+    search=None,
 ) -> int:
     """Run a COUNT(*) plan over the same filters as the row query, returning the total.
 
@@ -1208,6 +1238,7 @@ def _execute_count_query(
     against a pinned snapshot could report a total that doesn't match the rows
     returned alongside it. compute_expr must match too -- if $filter references
     a $compute alias, the count plan needs the same alias defined to resolve it.
+    search must match for the same reason: it restricts the rows counted.
     """
     count_builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
     count_plan = count_builder.build(
@@ -1219,6 +1250,7 @@ def _execute_count_query(
         apply_expr=apply_expr,
         compute_expr=compute_expr,
         count_only=True,
+        search=search,
     )
     count_table = _materialize_logical_plan_result(
         make_session(), count_plan, visibility_filters=visibility_filters
@@ -1285,6 +1317,8 @@ def execute_odata_query(
     entitlements: Optional[List[str]] = None,
     version: Optional[int] = None,
     version_tag: Optional[str] = None,
+    search=None,
+    match_threshold: Optional[float] = None,
 ) -> dict:
     """Execute an OData query and return results.
 
@@ -1307,6 +1341,9 @@ def execute_odata_query(
         version: Explicit snapshot id from a `@{label}` version selector, or None
         version_tag: Tag name (including "current") from a `@{label}` version
             selector, or None
+        search: `(search column, $search text)` -- see ODataLogicalPlanBuilder.build
+        match_threshold: the session's `match_threshold` for $search, or None
+            for the engine's default
 
     Returns:
         dict with keys:
@@ -1349,6 +1386,7 @@ def execute_odata_query(
             skip=skip,
             apply_expr=apply_expr,
             compute_expr=compute_expr,
+            search=search,
         )
     except ValueError as e:
         logger.error(
@@ -1368,7 +1406,7 @@ def execute_odata_query(
         # Re-resolve the platform config and re-register before every session,
         # so a config change reaches the connector without a redeploy.
         register_default_connector()
-        return opteryx.session(
+        session = opteryx.session(
             user=identity,
             # An empty list, NEVER None. `access_policies=None` means "owner on
             # everything" to opteryx (see Session.__init__), which is the exact
@@ -1386,6 +1424,12 @@ def execute_odata_query(
             entitlements=entitlements or [],
             billing_account=billing_account,
         )
+        # Through SET, so the engine's own type and permission checks apply. The
+        # binder reads it when MATCH is bound, for the row and count plans alike.
+        if match_threshold is not None:
+            for _ in session.execute_to_morsels(f"SET match_threshold = {match_threshold!r}"):
+                pass
+        return session
 
     session = make_session()
 
@@ -1416,6 +1460,7 @@ def execute_odata_query(
             visibility_filters=visibility_filters,
             version=version,
             version_tag=version_tag,
+            search=search,
         )
 
     # What the row (or schema) query resolved, for the freshness headers. Not
@@ -1551,7 +1596,7 @@ router = APIRouter(
         403: {"description": "Forbidden: authenticated but no permission for dataset"},
         404: {"description": "Dataset not found, or the @{label} version selector names a tag/snapshot/previous version that does not exist"},
         406: {"description": "Accept header does not admit application/json, the only format this route returns"},
-        501: {"description": "Unsupported query feature: $search or $expand not implemented"},
+        501: {"description": "Unsupported query feature: $expand not implemented"},
     },
     dependencies=[Depends(require_acceptable(MEDIA_JSON, MEDIA_CSV))],
 )
@@ -1640,7 +1685,18 @@ def read_dataset(
     search: Optional[str] = Query(
         None,
         alias="$search",
-        description="Full-text search (not implemented; returns 501)"
+        description=(
+            "Search the dataset's declared search column: words and \"quoted phrases\", matched "
+            "by similarity to the whole text and, without $orderby, ranked most similar first. "
+            "AND/OR/NOT and parentheses are refused (400), as is a dataset with no search column."
+        )
+    ),
+    match_threshold: Optional[str] = Query(
+        None,
+        description=(
+            "With $search only: how similar (0 to 1) a row must be to match. Defaults to the "
+            "engine's `match_threshold`; lower it for more, looser matches."
+        ),
     ),
     compute: Optional[str] = Query(
         None,
@@ -1733,13 +1789,6 @@ def read_dataset(
 
     query_params = parse_qs(request.url.query, keep_blank_values=True)
 
-    # Reject unsupported query options
-    if search and search.strip():
-        raise HTTPException(
-            status_code=501,
-            detail="$search is not supported by this service"
-        )
-
     # A blank "$expand=" asks for nothing and is allowed through; only an actual
     # navigation property is a 501.
     if any(query_params.get("$expand", [])):
@@ -1749,12 +1798,42 @@ def read_dataset(
         )
 
     # Parameters for which duplicates are disallowed
-    duplicate_sensitive = ["$top", "$apply", "$count", "$select", "$orderby", "$filter", "$skip", "$compute"]
+    duplicate_sensitive = [
+        "$top", "$apply", "$count", "$select", "$orderby", "$filter", "$skip", "$compute", "$search",
+        "match_threshold",
+    ]
     duplicates = [p for p in duplicate_sensitive if len(query_params.get(p, [])) > 1]
     if duplicates:
         raise HTTPException(
             status_code=400, detail=f"Multiple parameters not allowed: {', '.join(duplicates)}"
         )
+
+    # A blank $search asks for nothing, like a blank $expand. The column it
+    # searches is read later, once the caller is known to be allowed to ask.
+    search_text = None
+    if search and search.strip():
+        try:
+            search_text = ODataExpressionParser().parse_search(search)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid query: {e}")
+
+    # A custom query option (OData §5.1.3: no `$`), so it is this service's own.
+    threshold = None
+    if match_threshold is not None:
+        if search_text is None:
+            raise HTTPException(
+                status_code=400, detail="match_threshold applies to $search, and there is no $search."
+            )
+        out_of_range = HTTPException(
+            status_code=400,
+            detail=f"match_threshold must be a number from 0 to 1, not `{match_threshold}`.",
+        )
+        try:
+            threshold = float(match_threshold)
+        except ValueError:
+            raise out_of_range from None
+        if not 0 <= threshold <= 1:  # NaN fails this too
+            raise out_of_range
 
     # CSV is for spreadsheets, which want the whole table: without an explicit
     # $top it gets the service maximum rather than the JSON default page.
@@ -1843,6 +1922,10 @@ def read_dataset(
 
     _refuse_if_billing_blocked(billing_account, table_name)
 
+    search_terms = None
+    if search_text is not None:
+        search_terms = (_search_column(workstream, collection, dataset_name), search_text)
+
     # Execute the OData query using the core function
     try:
         result = execute_odata_query(
@@ -1860,6 +1943,8 @@ def read_dataset(
             billing_account=billing_account,
             visibility_filters=visibility_filters,
             entitlements=entitlements,
+            search=search_terms,
+            match_threshold=threshold,
             **version_kwargs,
         )
     except ValueError as e:

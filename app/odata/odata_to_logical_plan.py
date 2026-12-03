@@ -11,9 +11,11 @@ The conversion flow is:
 
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 from opteryx.compiled.structures.expressions import Aggregator
 from opteryx.compiled.structures.expressions import Expression
+from opteryx.compiled.structures.expressions import Function
 from opteryx.compiled.structures.expressions import LogicalColumn
 from opteryx.compiled.structures.expressions import Wildcard
 from opteryx.compiled.structures.plan_steps import AggregateStep
@@ -94,6 +96,7 @@ class ODataLogicalPlanBuilder:
         apply_expr: Optional[str] = None,
         compute_expr: Optional[str] = None,
         count_only: bool = False,
+        search: Optional[Tuple[str, str]] = None,
     ) -> LogicalPlan:
         """Build a complete logical plan from OData parameters.
 
@@ -120,6 +123,9 @@ class ODataLogicalPlanBuilder:
             apply_expr: OData $apply expression (aggregations)
             compute_expr: OData $compute expression (computed properties)
             count_only: If True, build a COUNT(*) aggregate plan
+            search: `(search column, $search text)`, or None. Restricts the
+                input rows by MATCH; absent $orderby the rows are ranked by
+                similarity, most similar first.
 
         Returns:
             A LogicalPlan ready for Opteryx optimization
@@ -154,6 +160,14 @@ class ODataLogicalPlanBuilder:
                 )
             self.current_step_id = self._add_compute_node(compute_expr)
 
+        # $search restricts the input rows, ANDed with $filter. With $apply it would
+        # have to sit before the aggregation and could not rank its output, a
+        # combination not designed yet.
+        if search is not None:
+            if apply_expr:
+                raise ValueError("$search cannot be combined with $apply in this version.")
+            self.current_step_id = self._add_search_node(*search)
+
         # Apply WHERE clause from $filter (after $apply if present, before if absent)
         if filter_expr:
             self.current_step_id = self._add_filter_node(filter_expr)
@@ -172,12 +186,17 @@ class ODataLogicalPlanBuilder:
         # the aggregate's output columns through to _add_exit_node instead, for
         # the same "$derived" reasons as the count_only branch above.
         is_wildcard_select = select_cols is not None and select_cols.strip() in ("", "*")
+        rank_search = search is not None and not orderby_expr
         if select_cols and not (self._pending_aggregate_columns is not None and is_wildcard_select):
-            self.current_step_id = self._add_project_node(select_cols, orderby_expr)
+            self.current_step_id = self._add_project_node(
+                select_cols, orderby_expr, search[0] if rank_search else None
+            )
 
         # Apply ORDER BY (after projection so ordered columns are available)
         if orderby_expr:
             self.current_step_id = self._add_order_node(orderby_expr)
+        elif rank_search:
+            self.current_step_id = self._add_search_rank_node(*search)
 
         # Apply LIMIT and OFFSET
         if top is not None or skip is not None:
@@ -256,6 +275,38 @@ class ODataLogicalPlanBuilder:
         filter_node = FilterStep(condition=condition, columns=[Wildcard(arena=self.arena)])
 
         return self._add_node(filter_node)
+
+    def _search_column(self, column: str) -> LogicalColumn:
+        node = LogicalColumn(NodeType.IDENTIFIER, column, arena=self.arena)
+        node.query_column = column
+        return node
+
+    def _search_text(self, text: str):
+        from odata_query.ast import String
+
+        return String(text).to_opteryx_node(self.arena)
+
+    def _add_search_node(self, column: str, text: str) -> int:
+        """Filter to the rows whose search column MATCHes the `$search` text."""
+        condition = Function(
+            value="_MATCH_AGAINST",
+            parameters=[self._search_column(column), self._search_text(text)],
+            arena=self.arena,
+        )
+        return self._add_node(FilterStep(condition=condition, columns=[Wildcard(arena=self.arena)]))
+
+    def _add_search_rank_node(self, column: str, text: str) -> int:
+        """Order by similarity to the `$search` text, most similar first.
+
+        Ranking is this service's choice: OData leaves a searched collection's
+        order to the service when $orderby is absent.
+        """
+        similarity = Function(
+            value="COSINE_SIMILARITY",
+            parameters=[self._search_column(column), self._search_text(text)],
+            arena=self.arena,
+        )
+        return self._add_node(OrderStep(order_by=[(similarity, False, False)]))
 
     def _add_compute_node(self, compute_expr: str) -> int:
         """Add a Project node introducing $compute's aliased expressions.
@@ -393,12 +444,19 @@ class ODataLogicalPlanBuilder:
 
         return self._add_node(limit_node)
 
-    def _add_project_node(self, select_cols: str, orderby_expr: Optional[str] = None) -> int:
+    def _add_project_node(
+        self,
+        select_cols: str,
+        orderby_expr: Optional[str] = None,
+        rank_column: Optional[str] = None,
+    ) -> int:
         """Add a Project node for column selection.
 
         Args:
             select_cols: OData $select expression (comma-separated columns)
             orderby_expr: OData $orderby expression to determine passthrough_columns
+            rank_column: the search column the `$search` ranking reads, carried
+                through when $select leaves it out
 
         Returns:
             Step ID of the project node
@@ -489,6 +547,8 @@ class ODataLogicalPlanBuilder:
                     )
                     col_node.query_column = col_name
                     passthrough_columns.append(col_node)
+        if rank_column is not None and selected_cols_list != ["*"] and rank_column not in selected_column_names:
+            passthrough_columns.append(self._search_column(rank_column))
 
         # except_columns is empty: OData $select has no EXCEPT modifier
         project_node = ProjectStep(

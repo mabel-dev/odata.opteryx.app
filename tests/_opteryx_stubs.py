@@ -142,7 +142,7 @@ def _build_stubs():
     stubs["opteryx.compiled.structures"] = _package("opteryx.compiled.structures")
 
     expressions = types.ModuleType("opteryx.compiled.structures.expressions")
-    for name in ("Aggregator", "Expression", "LogicalColumn", "Wildcard"):
+    for name in ("Aggregator", "Expression", "Function", "LogicalColumn", "Wildcard"):
         setattr(expressions, name, type(name, (), {}))
     stubs["opteryx.compiled.structures.expressions"] = expressions
 

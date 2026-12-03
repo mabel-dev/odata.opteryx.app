@@ -280,10 +280,28 @@
                   "type": "null"
                 }
               ],
-              "description": "Full-text search (not implemented; returns 501)",
+              "description": "Search the dataset's declared search column: words and \"quoted phrases\", matched by similarity to the whole text and, without $orderby, ranked most similar first. AND/OR/NOT and parentheses are refused (400), as is a dataset with no search column.",
               "title": "$Search"
             },
-            "description": "Full-text search (not implemented; returns 501)"
+            "description": "Search the dataset's declared search column: words and \"quoted phrases\", matched by similarity to the whole text and, without $orderby, ranked most similar first. AND/OR/NOT and parentheses are refused (400), as is a dataset with no search column."
+          },
+          {
+            "name": "match_threshold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With $search only: how similar (0 to 1) a row must be to match. Defaults to the engine's `match_threshold`; lower it for more, looser matches.",
+              "title": "Match Threshold"
+            },
+            "description": "With $search only: how similar (0 to 1) a row must be to match. Defaults to the engine's `match_threshold`; lower it for more, looser matches."
           },
           {
             "name": "$compute",
@@ -317,11 +335,11 @@
                   "type": "null"
                 }
               ],
-              "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)).",
-              "x-docs-summary": "Server-side aggregation, e.g. `groupby((vendor), aggregate(amount with sum as Total, $count as Count))`. Aggregates are `$count as Alias` or `col with <method> as Alias`, where `<method>` is `sum`, `average`, `min` or `max`. Chain steps with `/`, e.g. `filter(price gt 1)/groupby((vendor), aggregate($count as N))`. See [Aggregating with `$apply`](/docs/guides/querying-via-odata#aggregating-with-apply).",
+              "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count)).",
+              "x-docs-summary": "Server-side aggregation, e.g. `groupby((vendor), aggregate(amount with sum as Total, $count as Count))`. Aggregates are `$count as Alias` or `col with <method> as Alias`, where `<method>` is `sum`, `average`, `min` or `max`. Chain steps with `/`, e.g. `filter(price gt 1)/groupby((vendor), aggregate($count as N))`. To group by a derived value, `compute` it first: `compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))`. See [Aggregating with `$apply`](/docs/guides/querying-via-odata#aggregating-with-apply).",
               "title": "$Apply"
             },
-            "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N))."
+            "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))."
           },
           {
             "name": "authorization",
@@ -367,7 +385,7 @@
             "description": "Accept header does not admit application/json, the only format this route returns"
           },
           "501": {
-            "description": "Unsupported query feature: $search or $expand not implemented"
+            "description": "Unsupported query feature: $expand not implemented"
           },
           "422": {
             "description": "Validation Error",

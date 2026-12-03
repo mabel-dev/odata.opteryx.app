@@ -294,9 +294,11 @@ TASK_DESCRIPTION = (
 #
 # Lists are comma-separated, as `information_schema.tasks.writes` is. A property
 # whose name differs from its column reads `column AS name`. The four
-# `source_*`/`destination_*` columns are null on a vertex row.
+# `source_*`/`destination_*` columns are null on a vertex row. A graph that
+# INCLUDES others has one `include` row per included graph, named in
+# `table_name`, and none of that graph's element tables: read its name for those.
 PROPERTY_GRAPH_STRUCTURE_COLUMNS: list[EdmProperty] = [
-    _col("element_kind", "VARCHAR"),  # 'vertex' | 'edge'
+    _col("element_kind", "VARCHAR"),  # 'include' | 'vertex' | 'edge'
     _col("element_name", "VARCHAR"),
     _col("label", "VARCHAR"),
     _col("table_name", "VARCHAR"),
@@ -312,10 +314,14 @@ PROPERTY_GRAPH_STRUCTURE_COLUMNS: list[EdmProperty] = [
 
 PROPERTY_GRAPH_DESCRIPTION = (
     "A **property graph** over tables in the catalog. It holds no rows of its own, "
-    "so it reads as its structure: one row per vertex or edge table.\n"
+    "so it reads as its structure: one row per vertex or edge table, and one per "
+    "graph it includes.\n"
     "\n"
-    "- `element_kind` is `vertex` or `edge`; an edge row names its "
+    "- `element_kind` is `vertex`, `edge` or `include`; an edge row names its "
     "`source_vertex` and `destination_vertex` by their `element_name`\n"
+    "- An `include` row names another graph in `table_name`. That graph's vertex and "
+    "edge tables are part of this one, and an edge here may end on one of them; read "
+    "the included graph's own name for their rows\n"
     "- Query the graph's contents with GQL, or read its tables directly"
 )
 

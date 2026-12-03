@@ -1,62 +1,10 @@
-"""Tests for rejecting unsupported OData query options ($search, $expand).
+"""Tests for rejecting unsupported OData query options ($expand).
 
-$compute was rejected here too until it shipped -- see
-tests/test_compute_execution.py for its real coverage, and
-tests/test_minimum_conformance.py::TestItem7SystemQueryOptions for why it
-moved out of the "unsupported" list.
+$compute and $search were rejected here too until they shipped -- see
+tests/test_compute_execution.py and tests/test_search_execution.py for their
+real coverage, and tests/test_minimum_conformance.py::TestItem7SystemQueryOptions
+for why they moved out of the "unsupported" list.
 """
-class TestSearchRejection:
-    """Test that $search queries are rejected with 501."""
-
-    def test_search_with_value_rejected(self, client):
-        """$search=text should return 501 Not Implemented."""
-        response = client.get(
-            "/api/v4/public/demo/users?$search=alice"
-        )
-        assert response.status_code == 501
-        data = response.json()
-        assert "error" in data
-        assert "$search" in data["error"]["message"]
-
-    def test_search_empty_allowed(self, client):
-        """$search= with empty value should not trigger rejection."""
-        # Empty search should be treated as not present
-        response = client.get(
-            "/api/v4/public/demo/users?$search=&$top=1"
-        )
-        # Should not be 501; could be 404 if dataset doesn't exist or 200 if it does
-        assert response.status_code != 501
-
-    def test_search_whitespace_allowed(self, client):
-        """$search with whitespace-only value should be allowed (treated as empty)."""
-        response = client.get(
-            "/api/v4/public/demo/users?$search=   &$top=1"
-        )
-        # Whitespace-only is treated as empty after strip()
-        assert response.status_code != 501
-
-    def test_search_with_filter_rejected(self, client):
-        """$search combined with $filter should return 501."""
-        response = client.get(
-            "/api/v4/public/demo/users?$search=alice&$filter=age gt 21&$top=10"
-        )
-        assert response.status_code == 501
-        data = response.json()
-        assert "$search" in data["error"]["message"]
-
-    def test_search_error_format(self, client):
-        """Error response should be valid OData format."""
-        response = client.get(
-            "/api/v4/public/demo/users?$search=test"
-        )
-        assert response.status_code == 501
-        assert response.headers.get("OData-Version") == "4.0"
-        data = response.json()
-        assert "error" in data
-        assert "code" in data["error"]
-        assert "message" in data["error"]
-
-
 class TestExpandRejection:
     """Test that $expand queries are rejected with 501."""
 

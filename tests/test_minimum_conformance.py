@@ -110,9 +110,9 @@ class TestItem2ODataFormat:
         assert isinstance(rows[0], dict)
 
     def test_error_response_content_type_is_json(self, client):
-        # $search is rejected before any catalog access, so this needs no
-        # credentials -- see test_unsupported_options.py::TestSearchRejection.
-        response = client.get("/api/v4/public/demo/users?$search=x")
+        # $expand is rejected before any catalog access, so this needs no
+        # credentials -- see test_unsupported_options.py::TestExpandRejection.
+        response = client.get("/api/v4/public/demo/users?$expand=x")
         assert response.headers["content-type"].startswith("application/json")
 
 
@@ -148,7 +148,7 @@ class TestItem4ODataVersionHeader:
     """Every response on an OData route, success or error, MUST carry it."""
 
     def test_present_on_error_response(self, client):
-        response = client.get("/api/v4/public/demo/users?$search=x")
+        response = client.get("/api/v4/public/demo/users?$expand=x")
         assert response.headers.get("OData-Version") == "4.0"
 
     def test_present_on_service_document_route(self, monkeypatch):
@@ -222,12 +222,12 @@ class TestItem6Extensibility:
 
 
 class TestItem7SystemQueryOptions:
-    """$search and $expand are recognized and rejected loudly (501).
-    $compute is fully implemented -- see test_compute_execution.py. See
-    test_unsupported_options.py for the $search/$expand matrix (empty-value
-    admitted, combined with other options, error format, etc.)."""
+    """$expand is recognized and rejected loudly (501). $compute is fully
+    implemented -- see test_compute_execution.py -- and so is $search, see
+    test_search_execution.py. See test_unsupported_options.py for the $expand
+    matrix (empty-value admitted, combined with other options, error format, etc.)."""
 
-    @pytest.mark.parametrize("option", ["$search", "$expand"])
+    @pytest.mark.parametrize("option", ["$expand"])
     def test_unsupported_option_returns_501_not_silence(self, client, option):
         response = client.get(f"/api/v4/public/demo/users?{option}=x")
         assert response.status_code == 501
@@ -235,7 +235,7 @@ class TestItem7SystemQueryOptions:
 
     @pytest.mark.parametrize(
         "option",
-        ["$filter", "$select", "$orderby", "$top", "$skip", "$count", "$apply", "$compute"],
+        ["$filter", "$select", "$orderby", "$top", "$skip", "$count", "$apply", "$compute", "$search"],
     )
     def test_recognized_option_is_not_dropped_silently(self, client, option):
         # A recognized option must influence request handling somehow -- at
@@ -313,7 +313,7 @@ class TestItem11OtherSemantics:
     consistently, for both engine-raised and framework-raised failures."""
 
     def test_error_shape_from_query_option_rejection(self, client):
-        response = client.get("/api/v4/public/demo/users?$search=x")
+        response = client.get("/api/v4/public/demo/users?$expand=x")
         body = response.json()
         assert set(body.keys()) == {"error"}
         assert set(body["error"].keys()) == {"code", "message"}
