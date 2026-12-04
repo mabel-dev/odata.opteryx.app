@@ -9,8 +9,7 @@ collections. Pinned here:
   READ    `_get_fieldnotes` never reads a workspace the caller cannot see,
           fetches only the listing fields, and sorts its answer.
   EXTRA   Each entry carries its lineage (`reads`, fully qualified), whether
-          the caller may edit it (whole-workspace WRITE) and whether they
-          starred it (their own `$fieldnotes/starred/{principal}` only).
+          the caller may edit it (whole-workspace WRITE).
   SHAPE   Present for every caller, anonymous and empty included.
 """
 
@@ -171,30 +170,14 @@ def test_can_edit_needs_write_over_the_whole_workspace():
     assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", reader)[0]["can_edit"] is False
 
 
-def test_nobody_anonymous_edits_or_stars_demo():
+def test_nobody_anonymous_edits_demo():
     db = _FakeFirestore({"demo/$fieldnotes/items": [_Doc("cve", {})]})
     [note] = sd._get_fieldnotes(db, {"demo"}, None, [])
-    assert note["can_edit"] is False and note["starred"] is False
+    assert note["can_edit"] is False and "starred" not in note
     assert db.read == ["demo/$fieldnotes/items"]
 
 
-def test_starred_reads_only_the_callers_own_list():
-    db = _FakeFirestore(
-        {"public/$fieldnotes/items": [_Doc("a", {}), _Doc("b", {})]},
-        docs={
-            "public/$fieldnotes/starred/alice@x.com": {"names": ["b", "gone"]},
-            "public/$fieldnotes/starred/bob": {"names": ["a"]},
-        },
-    )
-
-    listed = sd._get_fieldnotes(db, {"public"}, "Alice@X.com", [])
-
-    assert {n["name"]: n["starred"] for n in listed} == {"a": False, "b": True}
-    assert "public/$fieldnotes/starred/alice@x.com" in db.read
-    assert not any(path.endswith("/bob") for path in db.read)
-
-
-def test_a_workspace_with_no_fieldnotes_reads_no_star_list():
+def test_a_workspace_with_no_fieldnotes_reads_only_its_items():
     db = _FakeFirestore({})
     assert sd._get_fieldnotes(db, {"public"}, "alice", []) == []
     assert db.read == ["public/$fieldnotes/items"]
