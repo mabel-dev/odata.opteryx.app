@@ -16,6 +16,7 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 - `$top` - Optional (default `100`). Limit results (0-25000): `$top=50`. LLMs should include an explicit `$top` to avoid returning excessively large result sets.
 - `$skip` - Offset for pagination: `$skip=100`
 - `$count` - Include total count: `$count=true`
+- `/$count` - Path segment after the dataset (`.../dataset/$count?$filter=...`): returns only the row count as a plain-text integer. Accepts `$filter` and `$search` only; any other query option is a 400.
 - `$apply` - Aggregation: `$apply=groupby((col), aggregate(amount with sum as Total))`
 - `$search` - Search the dataset's declared search column by meaning: `$search=slow "on battery"`. Only datasets whose `$metadata` entity set has `Capabilities.SearchRestrictions` `Searchable` true. Words and quoted phrases only (no `AND`/`OR`/`NOT`/parentheses); results come most similar first unless `$orderby` is given. Add `match_threshold=0.2` (0 to 1) for looser matches when few rows come back. Not with `$apply`.
 

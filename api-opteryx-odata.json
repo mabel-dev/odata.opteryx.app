@@ -400,6 +400,150 @@
         }
       }
     },
+    "/api/v4/{workstream}/{collection}/{dataset}/$count": {
+      "get": {
+        "tags": [
+          "OData v4"
+        ],
+        "summary": "Count dataset rows",
+        "description": "The number of rows in a dataset, as a bare integer in `text/plain` (OData v4 §11.2.10). Honours `$filter` and `$search`, and the dataset segment may carry a `@{label}` version selector as on the row route. No other query option applies to a count; sending one is a 400.",
+        "operationId": "count_dataset_api_v4__workstream___collection___dataset___count_get",
+        "parameters": [
+          {
+            "name": "workstream",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workstream"
+            }
+          },
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Collection"
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset"
+            }
+          },
+          {
+            "name": "$filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Row filter, as on the row route.",
+              "title": "$Filter"
+            },
+            "description": "Row filter, as on the row route."
+          },
+          {
+            "name": "$search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search the dataset's declared search column, as on the row route.",
+              "title": "$Search"
+            },
+            "description": "Search the dataset's declared search column, as on the row route."
+          },
+          {
+            "name": "match_threshold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With $search only: minimum similarity (0 to 1).",
+              "title": "Match Threshold"
+            },
+            "description": "With $search only: minimum similarity (0 to 1)."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The count, as plain text",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed `$filter`/`$search`, a query option that does not apply to a count, or a malformed @{label} selector"
+          },
+          "401": {
+            "description": "Missing or invalid authentication"
+          },
+          "403": {
+            "description": "Forbidden: authenticated but no permission for dataset"
+          },
+          "404": {
+            "description": "Dataset not found"
+          },
+          "406": {
+            "description": "Accept header does not admit text/plain"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v4/{workstream}/{collection}/{dataset}/$metadata": {
       "get": {
         "tags": [

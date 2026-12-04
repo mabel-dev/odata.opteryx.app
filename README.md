@@ -401,6 +401,17 @@ Response:
 }
 ```
 
+**`/$count` path segment:** to get just the number, append `/$count` to the dataset. The response is a bare integer in `text/plain` (OData v4 §11.2.10), not JSON. It honours `$filter` and `$search`, and a `@label` version selector on the dataset. No other query option applies to a count, and `$top`, `$skip`, `$orderby`, `$select`, `$apply`, `$compute` and `$count` return 400:
+
+```
+GET /api/v4/workspace/collection/dataset/$count?$filter=status eq 'active'
+```
+
+Response (`Content-Type: text/plain`):
+```
+12847
+```
+
 **SQL interface note:** The SQL interface has no implicit `$top` default and returns all matching rows (subject to other limits). When switching between SQL and OData or vice versa, be aware that row counts and result sizes may differ.
 
 ### Type Safety for LLM-Generated Queries
