@@ -163,10 +163,18 @@ class ODataLogicalPlanBuilder:
         # $search restricts the input rows, ANDed with $filter. With $apply it would
         # have to sit before the aggregation and could not rank its output, a
         # combination not designed yet.
+        # Ranked and paged (no $orderby, a $top): the page is taken by similarity first
+        # and MATCHed after, so each row is embedded once, not once to match and again
+        # to rank. The same rows: the matches are a prefix of the similarity order
+        # (MATCH is similarity >= threshold), so any page of the matches is that page
+        # of the order with the non-matches cut off its end.
+        rank_search = search is not None and not orderby_expr
+        match_after_page = rank_search and top is not None and not count_only
         if search is not None:
             if apply_expr:
                 raise ValueError("$search cannot be combined with $apply in this version.")
-            self.current_step_id = self._add_search_node(*search)
+            if not match_after_page:
+                self.current_step_id = self._add_search_node(*search)
 
         # Apply WHERE clause from $filter (after $apply if present, before if absent)
         if filter_expr:
@@ -186,7 +194,6 @@ class ODataLogicalPlanBuilder:
         # the aggregate's output columns through to _add_exit_node instead, for
         # the same "$derived" reasons as the count_only branch above.
         is_wildcard_select = select_cols is not None and select_cols.strip() in ("", "*")
-        rank_search = search is not None and not orderby_expr
         if select_cols and not (self._pending_aggregate_columns is not None and is_wildcard_select):
             self.current_step_id = self._add_project_node(
                 select_cols, orderby_expr, search[0] if rank_search else None
@@ -201,6 +208,9 @@ class ODataLogicalPlanBuilder:
         # Apply LIMIT and OFFSET
         if top is not None or skip is not None:
             self.current_step_id = self._add_limit_node(top, skip)
+
+        if match_after_page:
+            self.current_step_id = self._add_search_node(*search)
 
         # Add exit node
         self._add_exit_node()
@@ -299,14 +309,15 @@ class ODataLogicalPlanBuilder:
         """Order by similarity to the `$search` text, most similar first.
 
         Ranking is this service's choice: OData leaves a searched collection's
-        order to the service when $orderby is absent.
+        order to the service when $orderby is absent. Spelled as COSINE_DISTANCE
+        ascending (the same order), the shape a vector index on the column serves.
         """
-        similarity = Function(
-            value="COSINE_SIMILARITY",
+        distance = Function(
+            value="COSINE_DISTANCE",
             parameters=[self._search_column(column), self._search_text(text)],
             arena=self.arena,
         )
-        return self._add_node(OrderStep(order_by=[(similarity, False, False)]))
+        return self._add_node(OrderStep(order_by=[(distance, True, False)]))
 
     def _add_compute_node(self, compute_expr: str) -> int:
         """Add a Project node introducing $compute's aliased expressions.

@@ -81,6 +81,48 @@ class TestSearchPlan:
         assert result["row_count"] == matches
         assert result["total_count"] == matches
 
+    def test_a_ranked_page_is_matched_after_it_is_taken(self):
+        """Ranked + $top: Order(COSINE_DISTANCE) -> Limit -> MATCH, so each row embeds once."""
+        from opteryx.planner.logical_planner import LogicalPlanStepType
+
+        from app.odata.odata_to_logical_plan import ODataLogicalPlanBuilder
+
+        plan = ODataLogicalPlanBuilder(TABLE).build(search=SEARCH, top=3, select_cols="id")
+        nid = next(n for n, s in plan.nodes(True) if s.node_type == LogicalPlanStepType.Exit)
+        chain = []
+        while plan.ingoing_edges(nid):
+            nid = plan.ingoing_edges(nid)[0][0]
+            chain.append(plan[nid])
+        types = [s.node_type for s in chain]
+        assert types[:3] == [LogicalPlanStepType.Filter, LogicalPlanStepType.Limit, LogicalPlanStepType.Order]
+        assert chain[0].condition.value == "_MATCH_AGAINST"
+        assert chain[2].order_by[0][0].value == "COSINE_DISTANCE" and chain[2].order_by[0][1]
+        assert LogicalPlanStepType.Filter not in types[1:]
+
+    @pytest.mark.parametrize("threshold", [0.0, 0.2, None, 0.99])
+    @pytest.mark.parametrize("top, skip", [(1, None), (2, None), (2, 1), (3, 2), (9, None), (2, 7)])
+    def test_every_page_is_that_page_of_the_matches(self, threshold, top, skip):
+        """The same rows as MATCHing every row first (the old plan, as SQL): the matches
+        are a prefix of the order."""
+        import opteryx
+
+        search = ("name", "Mars planet")
+        session = opteryx.session()
+        if threshold is not None:
+            for _ in session.execute_to_morsels(f"SET match_threshold = {threshold}"):
+                pass
+        reference = [
+            value
+            for morsel in session.execute_to_morsels(
+                f"SELECT id FROM {TABLE} WHERE MATCH (name) AGAINST ('Mars planet') "
+                "ORDER BY COSINE_SIMILARITY(name, 'Mars planet') DESC"
+            )
+            for value in morsel.column(b"id").to_pylist()
+        ]
+        page = _rows(execute_odata_query(table_name=TABLE, search=search, match_threshold=threshold, top=top, skip=skip))
+        start = skip or 0
+        assert [r["id"] for r in page] == reference[start:start + top]
+
     def test_apply_is_refused(self):
         with pytest.raises(ValueError, match=r"\$apply"):
             execute_odata_query(
