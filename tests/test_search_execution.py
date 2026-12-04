@@ -97,6 +97,8 @@ class TestSearchPlan:
         assert types[:3] == [LogicalPlanStepType.Filter, LogicalPlanStepType.Limit, LogicalPlanStepType.Order]
         assert chain[0].condition.value == "_MATCH_AGAINST"
         assert chain[2].order_by[0][0].value == "COSINE_DISTANCE" and chain[2].order_by[0][1]
+        # NULLS LAST: a row with no text has no distance and must not fill the page MATCH then empties.
+        assert chain[2].order_by[0][2] is False
         assert LogicalPlanStepType.Filter not in types[1:]
 
     @pytest.mark.parametrize("threshold", [0.0, 0.2, None, 0.99])
