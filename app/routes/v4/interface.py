@@ -44,7 +44,9 @@ import time
 import traceback
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
+from typing import Dict
 from typing import List
 from typing import Optional
 
@@ -77,6 +79,7 @@ from app.core import _get_firestore_client
 from app.odata.content_negotiation import MEDIA_JSON
 from app.odata.content_negotiation import MEDIA_XML
 from app.odata.content_negotiation import MEDIA_CSV
+from app.odata.content_negotiation import MEDIA_TEXT
 from app.odata.content_negotiation import _accepts
 from app.odata.content_negotiation import require_acceptable
 from opteryx_shared_services.config import get_config
@@ -1574,6 +1577,167 @@ router = APIRouter(
 )
 
 
+def _parse_search_options(search: Optional[str], match_threshold: Optional[str]):
+    """Parse `$search` and `match_threshold`; 400 on a bad value. Returns (text, threshold)."""
+    # A blank $search asks for nothing, like a blank $expand. The column it
+    # searches is read later, once the caller is known to be allowed to ask.
+    search_text = None
+    if search and search.strip():
+        try:
+            search_text = ODataExpressionParser().parse_search(search)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid query: {e}")
+
+    # A custom query option (OData §5.1.3: no `$`), so it is this service's own.
+    threshold = None
+    if match_threshold is not None:
+        if search_text is None:
+            raise HTTPException(
+                status_code=400, detail="match_threshold applies to $search, and there is no $search."
+            )
+        out_of_range = HTTPException(
+            status_code=400,
+            detail=f"match_threshold must be a number from 0 to 1, not `{match_threshold}`.",
+        )
+        try:
+            threshold = float(match_threshold)
+        except ValueError:
+            raise out_of_range from None
+        if not 0 <= threshold <= 1:  # NaN fails this too
+            raise out_of_range
+    return search_text, threshold
+
+
+def _caller_context(request: Request, table_name: str) -> SimpleNamespace:
+    """Who is asking, what they may see, and refuse (401/402) before any read."""
+    # Determine the caller's identity/access policies from their JWT claims so
+    # Opteryx's permission checks are evaluated against the actual caller.
+    from app.auth.permissions import (
+        access_policies_for_query,
+        anonymous_may_read,
+        entitlements_from_claims,
+        visibility_filters_from_claims,
+    )
+
+    claims = getattr(request.state, "claims", None) or {}
+    identity = claims.get("identity")
+    access_policies = access_policies_for_query(claims)
+    entitlements = sorted(entitlements_from_claims(claims))
+    billing_account = claims.get("billing_account")
+    # Row-level scoping. Always supplied: it denies rather than allows when the caller's
+    # billing account is unknown, and Opteryx leaves unlisted relations unfiltered.
+    visibility_filters = visibility_filters_from_claims(claims)
+
+    if identity is None and not anonymous_may_read(claims, table_name):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid credentials",
+        )
+
+    _refuse_if_billing_blocked(billing_account, table_name)
+    return SimpleNamespace(
+        identity=identity,
+        access_policies=access_policies,
+        entitlements=entitlements,
+        billing_account=billing_account,
+        visibility_filters=visibility_filters,
+    )
+
+
+def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
+    """Run `execute_odata_query`, translating engine failures into the HTTP errors the routes return."""
+    try:
+        return execute_odata_query(table_name=table_name, **query_kwargs)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid query: {str(e)}")
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except opteryx.exceptions.PermissionsError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except opteryx.exceptions.DatasetNotFoundError as e:
+        # Match the $metadata endpoint: an unknown dataset is a 404, not a 400,
+        # even though DatasetNotFoundError is (surprisingly) a subclass of SqlError.
+        raise HTTPException(status_code=404, detail="dataset not found in catalog") from e
+    except (
+        opteryx.exceptions.SqlError,
+        opteryx.exceptions.IncompatibleTypesError,
+        opteryx.exceptions.NotSupportedError,
+    ) as e:
+        # "The query as given is invalid" — client-fixable (bad/uncast filter
+        # literal, unknown column, unsupported syntax, etc.), not a server fault.
+        # IncompatibleTypesError is listed separately because it doesn't actually
+        # inherit from SqlError despite opteryx-core's own docs implying it does.
+        # NotSupportedError doesn't either: it is the engine refusing a construct
+        # it cannot run as written -- `$apply=aggregate(name with sum as total)`
+        # over a VARCHAR column raises it -- and the caller rewrites the query to
+        # get past it, the same as any other 400.
+        #
+        # Type mismatches go through describe_type_mismatch because opteryx's
+        # remediation for them is SQL's `CAST(column AS type)`; the OData
+        # spelling is `cast(column, Edm.Type)`. The commonest cause out here is
+        # a quoted date/number, and the message says that instead.
+        if isinstance(
+            e, (opteryx.exceptions.IncompatibleTypesError, opteryx.exceptions.IncorrectTypeError)
+        ):
+            raise HTTPException(status_code=400, detail=f"Invalid query: {describe_type_mismatch(e)}")
+        raise HTTPException(status_code=400, detail=f"Invalid query: {str(e)}")
+    # The three DatasetReadError responses below are all 503: the dataset is
+    # registered and the query is well-formed, so neither 404 nor 400 describes
+    # it, and nothing the caller rewrites will help. They differ in saying WHICH
+    # read failed, so nobody diagnoses the metadata when a data file failed.
+    #
+    # The engine's message embeds the storage URI it failed on, which names the
+    # bucket and its internal layout, so it is logged and never returned.
+    except opteryx.exceptions.DatasetMetadataReadError as e:
+        logger.error(f"Dataset metadata unreadable for {table_name}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "dataset could not be read: its description (schema, snapshot or "
+                f"manifest) could not be read from storage. {_STORAGE_READ_ADVICE}"
+            ),
+        ) from e
+    except opteryx.exceptions.DatasetDataReadError as e:
+        logger.error(f"Dataset data file unreadable for {table_name}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "dataset could not be read: a data file this query needed could not "
+                f"be read from storage. {_STORAGE_READ_ADVICE}"
+            ),
+        ) from e
+    except opteryx.exceptions.DatasetReadError as e:
+        # Opteryx-core raises this single exception type for two very different
+        # situations: a genuine storage failure (manifest unreadable), and a
+        # `@{label}` version selector that named a tag/snapshot/previous version
+        # that doesn't exist (see OpteryxTable._resolve_snapshot upstream). The
+        # two need different status codes, and there's no distinct exception
+        # type to catch, so this is keyed off the resolver's own stable message
+        # templates ("No tag ...", "No snapshot ...", "No previous version for
+        # ...", "... which could not be read"). A version-selector opteryx
+        # exception subclass upstream would let this stop matching message text.
+        msg = str(e)
+        if (
+            msg.startswith("No tag ")
+            or msg.startswith("No snapshot ")
+            or msg.startswith("No previous version for ")
+            or "which could not be read" in msg
+        ):
+            raise HTTPException(status_code=404, detail=msg) from e
+
+        # A read failure the engine did not attribute to the metadata or to a data
+        # file (filesystem, connector and READ_* paths still raise the base class).
+        # Say only what is known: something about the dataset could not be read.
+        logger.error(f"Dataset unreadable for {table_name}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"dataset could not be read from storage. {_STORAGE_READ_ADVICE}",
+        ) from e
+    except Exception as e:
+        logger.error(f"Error executing OData query for {table_name}: {e}")
+        raise
+
+
 @router.get(
     "/{workstream}/{collection}/{dataset}",
     summary="Query dataset rows",
@@ -1808,32 +1972,7 @@ def read_dataset(
             status_code=400, detail=f"Multiple parameters not allowed: {', '.join(duplicates)}"
         )
 
-    # A blank $search asks for nothing, like a blank $expand. The column it
-    # searches is read later, once the caller is known to be allowed to ask.
-    search_text = None
-    if search and search.strip():
-        try:
-            search_text = ODataExpressionParser().parse_search(search)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid query: {e}")
-
-    # A custom query option (OData §5.1.3: no `$`), so it is this service's own.
-    threshold = None
-    if match_threshold is not None:
-        if search_text is None:
-            raise HTTPException(
-                status_code=400, detail="match_threshold applies to $search, and there is no $search."
-            )
-        out_of_range = HTTPException(
-            status_code=400,
-            detail=f"match_threshold must be a number from 0 to 1, not `{match_threshold}`.",
-        )
-        try:
-            threshold = float(match_threshold)
-        except ValueError:
-            raise out_of_range from None
-        if not 0 <= threshold <= 1:  # NaN fails this too
-            raise out_of_range
+    search_text, threshold = _parse_search_options(search, match_threshold)
 
     # CSV is for spreadsheets, which want the whole table: without an explicit
     # $top it gets the service maximum rather than the JSON default page.
@@ -1896,145 +2035,32 @@ def read_dataset(
         else:
             want_count = bool(count)
 
-    # Determine the caller's identity/access policies from their JWT claims so
-    # Opteryx's permission checks are evaluated against the actual caller.
-    from app.auth.permissions import (
-        access_policies_for_query,
-        anonymous_may_read,
-        entitlements_from_claims,
-        visibility_filters_from_claims,
-    )
-
-    claims = getattr(request.state, "claims", None) or {}
-    identity = claims.get("identity")
-    access_policies = access_policies_for_query(claims)
-    entitlements = sorted(entitlements_from_claims(claims))
-    billing_account = claims.get("billing_account")
-    # Row-level scoping. Always supplied: it denies rather than allows when the caller's
-    # billing account is unknown, and Opteryx leaves unlisted relations unfiltered.
-    visibility_filters = visibility_filters_from_claims(claims)
-
-    if identity is None and not anonymous_may_read(claims, table_name):
-        raise HTTPException(
-            status_code=401,
-            detail="Missing or invalid credentials",
-        )
-
-    _refuse_if_billing_blocked(billing_account, table_name)
+    caller = _caller_context(request, table_name)
 
     search_terms = None
     if search_text is not None:
         search_terms = (_search_column(workstream, collection, dataset_name), search_text)
 
     # Execute the OData query using the core function
-    try:
-        result = execute_odata_query(
-            table_name=table_name,
-            filter_expr=filter,
-            orderby_expr=orderby,
-            select_cols=select,
-            top=top,
-            skip=skip,
-            apply_expr=apply,
-            compute_expr=compute,
-            count_requested=want_count,
-            identity=identity,
-            access_policies=access_policies,
-            billing_account=billing_account,
-            visibility_filters=visibility_filters,
-            entitlements=entitlements,
-            search=search_terms,
-            match_threshold=threshold,
-            **version_kwargs,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid query: {str(e)}")
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except opteryx.exceptions.PermissionsError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except opteryx.exceptions.DatasetNotFoundError as e:
-        # Match the $metadata endpoint: an unknown dataset is a 404, not a 400,
-        # even though DatasetNotFoundError is (surprisingly) a subclass of SqlError.
-        raise HTTPException(status_code=404, detail="dataset not found in catalog") from e
-    except (
-        opteryx.exceptions.SqlError,
-        opteryx.exceptions.IncompatibleTypesError,
-        opteryx.exceptions.NotSupportedError,
-    ) as e:
-        # "The query as given is invalid" — client-fixable (bad/uncast filter
-        # literal, unknown column, unsupported syntax, etc.), not a server fault.
-        # IncompatibleTypesError is listed separately because it doesn't actually
-        # inherit from SqlError despite opteryx-core's own docs implying it does.
-        # NotSupportedError doesn't either: it is the engine refusing a construct
-        # it cannot run as written -- `$apply=aggregate(name with sum as total)`
-        # over a VARCHAR column raises it -- and the caller rewrites the query to
-        # get past it, the same as any other 400.
-        #
-        # Type mismatches go through describe_type_mismatch because opteryx's
-        # remediation for them is SQL's `CAST(column AS type)`; the OData
-        # spelling is `cast(column, Edm.Type)`. The commonest cause out here is
-        # a quoted date/number, and the message says that instead.
-        if isinstance(
-            e, (opteryx.exceptions.IncompatibleTypesError, opteryx.exceptions.IncorrectTypeError)
-        ):
-            raise HTTPException(status_code=400, detail=f"Invalid query: {describe_type_mismatch(e)}")
-        raise HTTPException(status_code=400, detail=f"Invalid query: {str(e)}")
-    # The three DatasetReadError responses below are all 503: the dataset is
-    # registered and the query is well-formed, so neither 404 nor 400 describes
-    # it, and nothing the caller rewrites will help. They differ in saying WHICH
-    # read failed, so nobody diagnoses the metadata when a data file failed.
-    #
-    # The engine's message embeds the storage URI it failed on, which names the
-    # bucket and its internal layout, so it is logged and never returned.
-    except opteryx.exceptions.DatasetMetadataReadError as e:
-        logger.error(f"Dataset metadata unreadable for {table_name}: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "dataset could not be read: its description (schema, snapshot or "
-                f"manifest) could not be read from storage. {_STORAGE_READ_ADVICE}"
-            ),
-        ) from e
-    except opteryx.exceptions.DatasetDataReadError as e:
-        logger.error(f"Dataset data file unreadable for {table_name}: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "dataset could not be read: a data file this query needed could not "
-                f"be read from storage. {_STORAGE_READ_ADVICE}"
-            ),
-        ) from e
-    except opteryx.exceptions.DatasetReadError as e:
-        # Opteryx-core raises this single exception type for two very different
-        # situations: a genuine storage failure (manifest unreadable), and a
-        # `@{label}` version selector that named a tag/snapshot/previous version
-        # that doesn't exist (see OpteryxTable._resolve_snapshot upstream). The
-        # two need different status codes, and there's no distinct exception
-        # type to catch, so this is keyed off the resolver's own stable message
-        # templates ("No tag ...", "No snapshot ...", "No previous version for
-        # ...", "... which could not be read"). A version-selector opteryx
-        # exception subclass upstream would let this stop matching message text.
-        msg = str(e)
-        if (
-            msg.startswith("No tag ")
-            or msg.startswith("No snapshot ")
-            or msg.startswith("No previous version for ")
-            or "which could not be read" in msg
-        ):
-            raise HTTPException(status_code=404, detail=msg) from e
-
-        # A read failure the engine did not attribute to the metadata or to a data
-        # file (filesystem, connector and READ_* paths still raise the base class).
-        # Say only what is known: something about the dataset could not be read.
-        logger.error(f"Dataset unreadable for {table_name}: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail=f"dataset could not be read from storage. {_STORAGE_READ_ADVICE}",
-        ) from e
-    except Exception as e:
-        logger.error(f"Error executing OData query for {table_name}: {e}")
-        raise
+    result = _execute_or_http_error(
+        table_name,
+        filter_expr=filter,
+        orderby_expr=orderby,
+        select_cols=select,
+        top=top,
+        skip=skip,
+        apply_expr=apply,
+        compute_expr=compute,
+        count_requested=want_count,
+        identity=caller.identity,
+        access_policies=caller.access_policies,
+        billing_account=caller.billing_account,
+        visibility_filters=caller.visibility_filters,
+        entitlements=caller.entitlements,
+        search=search_terms,
+        match_threshold=threshold,
+        **version_kwargs,
+    )
 
     value_bytes = result["value_bytes"] or b"[]"
     row_count = result["row_count"]
@@ -2230,6 +2256,99 @@ def _resolve_labeled_snapshot(workspace, collection: str, dataset: str, ds, labe
             detail=f"tag {label} names a snapshot that could not be read",
         )
     return snap
+
+
+@router.get(
+    "/{workstream}/{collection}/{dataset}/$count",
+    summary="Count dataset rows",
+    description=(
+        "The number of rows in a dataset, as a bare integer in `text/plain` (OData v4 "
+        "§11.2.10). Honours `$filter` and `$search`, and the dataset segment may carry a "
+        "`@{label}` version selector as on the row route. No other query option applies to "
+        "a count; sending one is a 400."
+    ),
+    responses={
+        200: {"description": "The count, as plain text"},
+        400: {"description": "Malformed `$filter`/`$search`, a query option that does not apply to a count, or a malformed @{label} selector"},
+        401: {"description": "Missing or invalid authentication"},
+        403: {"description": "Forbidden: authenticated but no permission for dataset"},
+        404: {"description": "Dataset not found"},
+        406: {"description": "Accept header does not admit text/plain"},
+    },
+    dependencies=[Depends(require_acceptable(MEDIA_TEXT))],
+)
+def count_dataset(
+    request: Request,
+    workstream: str,
+    collection: str,
+    dataset: str,
+    filter: Optional[str] = Query(None, alias="$filter", description="Row filter, as on the row route."),
+    search: Optional[str] = Query(None, alias="$search", description="Search the dataset's declared search column, as on the row route."),
+    match_threshold: Optional[str] = Query(None, description="With $search only: minimum similarity (0 to 1)."),
+) -> Response:
+    """Count the rows a dataset (optionally filtered or searched) holds."""
+    from urllib.parse import parse_qs
+
+    try:
+        dataset_name, label = split_dataset_label(dataset)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    version_kwargs = label_to_version_kwargs(label)
+
+    table_name = f"{workstream}.{collection}.{dataset_name}"
+
+    query_params = parse_qs(request.url.query, keep_blank_values=True)
+    # A count takes no paging, ordering, projection or shaping, and a client that
+    # sent one expects it applied: refuse rather than answer a different question.
+    inapplicable = [
+        p
+        for p in ("$top", "$skip", "$orderby", "$select", "$apply", "$compute", "$count", "$expand")
+        if query_params.get(p)
+    ]
+    if inapplicable:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{', '.join(inapplicable)} cannot be used with /$count; only $filter and $search apply.",
+        )
+    duplicates = [p for p in ("$filter", "$search", "match_threshold") if len(query_params.get(p, [])) > 1]
+    if duplicates:
+        raise HTTPException(
+            status_code=400, detail=f"Multiple parameters not allowed: {', '.join(duplicates)}"
+        )
+
+    search_text, threshold = _parse_search_options(search, match_threshold)
+
+    caller = _caller_context(request, table_name)
+
+    search_terms = None
+    if search_text is not None:
+        search_terms = (_search_column(workstream, collection, dataset_name), search_text)
+
+    result = _execute_or_http_error(
+        table_name,
+        filter_expr=filter,
+        top=0,
+        count_requested=True,
+        identity=caller.identity,
+        access_policies=caller.access_policies,
+        billing_account=caller.billing_account,
+        visibility_filters=caller.visibility_filters,
+        entitlements=caller.entitlements,
+        search=search_terms,
+        match_threshold=threshold,
+        **version_kwargs,
+    )
+
+    headers = {"OData-Version": "4.0"}
+    if result.get("committed_at"):
+        headers["X-Dataset-LastModified"] = str(result["committed_at"])
+    if result.get("snapshot_id") is not None:
+        headers["X-Dataset-Snapshot-Id"] = str(result["snapshot_id"])
+    return Response(
+        content=str(int(result["total_count"])),
+        media_type="text/plain",
+        headers=headers,
+    )
 
 
 @router.get(

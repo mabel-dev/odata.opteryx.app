@@ -23,6 +23,7 @@ FROZEN_ROUTES = [
     ("GET", "/api/v4/"),
     ("GET", "/api/v4/$metadata"),
     ("GET", "/api/v4/{workstream}/{collection}/{dataset}"),
+    ("GET", "/api/v4/{workstream}/{collection}/{dataset}/$count"),
     ("GET", "/api/v4/{workstream}/{collection}/{dataset}/$metadata"),
     ("GET", "/docs"),
     ("GET", "/docs/oauth2-redirect"),
