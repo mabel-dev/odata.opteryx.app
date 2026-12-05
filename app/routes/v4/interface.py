@@ -93,8 +93,11 @@ from app.odata.column_stats import ipv4_enclosing_cidr
 from app.odata.column_stats import is_ipv4_source
 from app.odata.column_stats import usable_bound
 from app.odata.edm_types import EDM_UNKNOWN
+from app.odata.edm_types import EMBEDDING_INDEX_MODEL_TERM
+from app.odata.edm_types import EMBEDDING_INDEX_TERM
 from app.odata.edm_types import ORIGINAL_TYPE_TERM
 from app.odata.edm_types import RESOURCE_TERM
+from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
 from opteryx_catalog.catalog.dataset import _stored_type_display
 from app.odata.virtual_datasets import PROPERTY_GRAPH_DESCRIPTION
@@ -2705,6 +2708,12 @@ def dataset_metadata(
     col_types = []
     col_metadata = {}  # Maps col_name -> {type, min, max, cardinality, description}
     col_id_to_name = {}  # Maps catalog column id -> name, for resolving sort_orders
+    # Embedding index columns (stored purpose `vector_index`): index column name
+    # -> the text column it describes. They stay in `col_names` so a sort order
+    # given by schema position still resolves, but are not declared as
+    # Properties -- `SELECT *` leaves them out, so no entity payload carries
+    # them. The text column is annotated with the index name instead.
+    index_columns: dict[str, str] = {}
     # Whether a materialized view has actually been built yet. False between
     # CREATE MATERIALIZED VIEW and the first refresh, when the catalog record
     # exists but there is no schema and no snapshot behind it.
@@ -2772,6 +2781,9 @@ def dataset_metadata(
                 continue
             col_name = column["name"]
             col_names.append(col_name)
+            describes = vector_index_describes(column.get("purpose"))
+            if describes is not None:
+                index_columns[col_name] = describes
             field_id = column.get("id")
             if field_id is not None:
                 col_id_to_name[field_id] = col_name
@@ -3007,6 +3019,10 @@ def dataset_metadata(
                 for field in schema.columns:
                     col_name = field.name
                     col_names.append(col_name)
+                    # `purpose` is on SchemaColumn in newer catalog wheels only.
+                    describes = vector_index_describes(getattr(field, "purpose", None))
+                    if describes is not None:
+                        index_columns[col_name] = describes
                     field_id = getattr(field, "id", None)
                     if field_id is not None:
                         col_id_to_name[field_id] = col_name
@@ -3207,18 +3223,30 @@ def dataset_metadata(
     # EntityType
     entity_type = ET.SubElement(schema, f"{{{NS_EDM}}}EntityType", attrib={"Name": entity_type_name})
 
+    # The declared properties: every column but an embedding index's own.
+    declared_names = [name for name in col_names if name not in index_columns]
+    index_on = {describes: index for index, describes in index_columns.items() if describes}
+    embedding_identity = None
+    if index_on:
+        try:
+            embedding_identity = (
+                getattr(getattr(ds, "metadata", None), "properties", None) or {}
+            ).get("embedding_identity")
+        except Exception:
+            embedding_identity = None
+
     # Add Key element (use first column as key)
-    if col_names:
+    if declared_names:
         key = ET.SubElement(entity_type, f"{{{NS_EDM}}}Key")
-        ET.SubElement(key, f"{{{NS_EDM}}}PropertyRef", attrib={"Name": col_names[0]})
+        ET.SubElement(key, f"{{{NS_EDM}}}PropertyRef", attrib={"Name": declared_names[0]})
 
     # Add Property elements with annotations for statistics
-    for col_name in col_names:
+    for col_name in declared_names:
         meta = col_metadata.get(col_name, {})
         edm_type = meta.get("type", EDM_UNKNOWN)
 
         # First property is key, must be non-nullable
-        is_key = col_name == col_names[0]
+        is_key = col_name == declared_names[0]
         prop_attrib = {"Name": col_name, "Type": edm_type}
         if not is_key:
             prop_attrib["Nullable"] = "true"
@@ -3261,6 +3289,21 @@ def dataset_metadata(
                 f"{{{NS_EDM}}}Annotation",
                 attrib={"Term": ORIGINAL_TYPE_TERM, "String": str(meta["source_type"])},
             )
+
+        # The column has an embedding index: its name, and the embedder that
+        # made its vectors. See EMBEDDING_INDEX_TERM.
+        if col_name in index_on:
+            ET.SubElement(
+                prop,
+                f"{{{NS_EDM}}}Annotation",
+                attrib={"Term": EMBEDDING_INDEX_TERM, "String": index_on[col_name]},
+            )
+            if embedding_identity:
+                ET.SubElement(
+                    prop,
+                    f"{{{NS_EDM}}}Annotation",
+                    attrib={"Term": EMBEDDING_INDEX_MODEL_TERM, "String": str(embedding_identity)},
+                )
 
         if stat_max is not None:
             ET.SubElement(

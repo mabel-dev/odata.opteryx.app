@@ -172,6 +172,38 @@ ORIGINAL_TYPE_TERM = "Custom.OriginalType"
 #: name verbatim, so nobody has to infer it.
 RESOURCE_TERM = "Custom.Resource"
 
+#: Term on a TEXT column that has an embedding index: the index's name.
+#:
+#: opteryx-core's `CREATE EMBEDDING INDEX <name> ON <table> (<column>)` makes the
+#: index a hidden VECTOR column called `<name>`, whose stored `purpose` is
+#: `{"type": "vector_index", "describes": "<column>"}`. That column is left out
+#: of `SELECT *`, so an entity read never returns it; declaring it as a Property
+#: would describe a field no payload carries. Both $metadata documents therefore
+#: drop it, and say instead, on the column it describes, that the column is
+#: indexed and under what name.
+EMBEDDING_INDEX_TERM = "Custom.EmbeddingIndex"
+
+#: Term beside EMBEDDING_INDEX_TERM: the embedder that made the index's vectors
+#: (the `embedding_identity` table property, e.g. `minilm-l6-v2:256:sha256:...`).
+#: It belongs to the index, not to either column; a table has at most one index,
+#: which is why core keeps it as a table property.
+EMBEDDING_INDEX_MODEL_TERM = "Custom.EmbeddingIndex.Model"
+
+#: The stored `purpose.type` that marks a column as an embedding index.
+VECTOR_INDEX_PURPOSE = "vector_index"
+
+
+def vector_index_describes(purpose: Any) -> str | None:
+    """The text column an index column describes, or None if it is no index.
+
+    `purpose` is the column's stored purpose dict, as the schema document holds
+    it and opteryx-catalog's `SchemaColumn.purpose` exposes it.
+    """
+    if isinstance(purpose, dict) and purpose.get("type") == VECTOR_INDEX_PURPOSE:
+        describes = purpose.get("describes")
+        return str(describes) if describes else ""
+    return None
+
 
 class EdmProperty(NamedTuple):
     """Everything both $metadata endpoints need to emit one <Property>."""
@@ -183,6 +215,8 @@ class EdmProperty(NamedTuple):
     facets: dict[str, str]
     #: The opteryx type this came from, for the ORIGINAL_TYPE_TERM annotation.
     source_type: str = ""
+    #: The name of the embedding index on this column, "" when it has none.
+    embedding_index: str = ""
 
 
 def edm_property(name: str, column_type: Any, element_type: Any = None) -> EdmProperty:

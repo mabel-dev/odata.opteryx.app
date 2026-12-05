@@ -23,7 +23,15 @@ from opteryx_shared_services.config import get_config
 from app.core import _get_firestore_client
 from opteryx_shared_services.logging import get_logger
 from app.odata.content_negotiation import MEDIA_XML, require_acceptable
-from app.odata.edm_types import ORIGINAL_TYPE_TERM, RESOURCE_TERM, EdmProperty, edm_property
+from app.odata.edm_types import (
+    EMBEDDING_INDEX_MODEL_TERM,
+    EMBEDDING_INDEX_TERM,
+    ORIGINAL_TYPE_TERM,
+    RESOURCE_TERM,
+    EdmProperty,
+    edm_property,
+    vector_index_describes,
+)
 from app.odata.xml_safety import sanitize_xml_tree
 from app.odata.virtual_datasets import (
     PROPERTY_GRAPH_STRUCTURE_COLUMNS,
@@ -194,6 +202,7 @@ class DatasetInfo:
         inline_schema: list | None = None,
         doc_ref=None,
         search_column: str | None = None,
+        embedding_identity: str | None = None,
     ):
         self.resource = resource
         self.workspace = workspace
@@ -219,6 +228,9 @@ class DatasetInfo:
         #: The `search_column` table property: the column `$search` matches, or
         #: None when the owner declared none and the entity set is not searchable.
         self.search_column = search_column
+        #: The `embedding_identity` table property: the embedder that made the
+        #: embedding index's vectors, or None when the table has no index.
+        self.embedding_identity = embedding_identity
 
 
 def _query_collection_group(
@@ -341,6 +353,7 @@ def _query_collection_group(
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
                         search_column=(data.get("properties") or {}).get("search_column"),
+                        embedding_identity=(data.get("properties") or {}).get("embedding_identity"),
                     )
                 )
             except Exception:
@@ -381,6 +394,7 @@ def _get_personal_datasets(db, identity: str) -> list[DatasetInfo]:
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
                         search_column=(data.get("properties") or {}).get("search_column"),
+                        embedding_identity=(data.get("properties") or {}).get("embedding_identity"),
                     )
                 )
             except Exception:
@@ -670,20 +684,33 @@ def _columns_from_stored(stored_columns) -> list:
     `SimpleDataset.schema()` runs to produce the `SchemaColumn.type` string this
     endpoint used to read. Reusing it rather than re-deriving the display form
     is what keeps a type meaning the same thing whichever endpoint reports it.
+
+    An embedding index column (stored purpose `vector_index`) is not declared:
+    it is hidden from `SELECT *`, so no entity payload carries it. Its name is
+    put instead on the text column it describes (see EMBEDDING_INDEX_TERM).
     """
+    stored = [
+        column
+        for column in stored_columns or []
+        if isinstance(column, dict) and column.get("name")
+    ]
+    index_on: dict[str, str] = {}
+    for column in stored:
+        describes = vector_index_describes(column.get("purpose"))
+        if describes:
+            index_on[describes] = column["name"]
+
     columns = []
-    for column in stored_columns or []:
-        if not isinstance(column, dict):
+    for column in stored:
+        if vector_index_describes(column.get("purpose")) is not None:
             continue
-        name = column.get("name")
-        if not name:
-            continue
+        name = column["name"]
         columns.append(
             edm_property(
                 name,
                 _stored_type_display(column),
                 column.get("element-type") or column.get("element_type"),
-            )
+            )._replace(embedding_index=index_on.get(name, ""))
         )
     return columns
 
@@ -923,6 +950,9 @@ def get_edmx_metadata(request: Request) -> Any:
       own; it holds no rows, so it is described as the single-row table of its own
       definition) or "Virtual" (synthetic information_schema datasets)
     - Custom.LastModified: ISO 8601 timestamp of last modification
+    - Custom.EmbeddingIndex (on a Property): the column has an embedding index,
+      and this is its name; Custom.EmbeddingIndex.Model beside it names the
+      embedder. The index's own hidden VECTOR column is not declared.
     - Per-dataset column statistics available at /{ws}/{coll}/{ds}/$metadata
 
     Access control: Filtered by authenticated user's permissions. Personal/public
@@ -1183,6 +1213,21 @@ def get_edmx_metadata(request: Request) -> Any:
                     "{" + NS_EDM + "}Annotation",
                     attrib={"Term": ORIGINAL_TYPE_TERM, "String": col.source_type},
                 )
+            if col.embedding_index:
+                ET.SubElement(
+                    prop,
+                    "{" + NS_EDM + "}Annotation",
+                    attrib={"Term": EMBEDDING_INDEX_TERM, "String": col.embedding_index},
+                )
+                if dataset.embedding_identity:
+                    ET.SubElement(
+                        prop,
+                        "{" + NS_EDM + "}Annotation",
+                        attrib={
+                            "Term": EMBEDDING_INDEX_MODEL_TERM,
+                            "String": str(dataset.embedding_identity),
+                        },
+                    )
 
         # Declared relationships, as navigation properties. Emitted after the
         # properties because CSDL requires that order, and only for edges whose
