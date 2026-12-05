@@ -13,6 +13,19 @@ RUN echo "ca02384e007f46950598500dfaebde5ff9948c1d231f5a81b058799afa64bbbb  /tmp
         -DMI_BUILD_SHARED=ON -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=OFF -DMI_BUILD_TESTS=OFF \
     && cmake --build /mi -j
 
+# Stage 1b: the MiniLM model, byte-identical to worker.opteryx's (same mirror, same SHA-256s).
+# `$search` embeds its prompt in this process (opteryx-core RAG design D-10) and compares it with
+# vectors the worker made, so the model files are the embedding identity and can NEVER differ
+# from the worker's.
+FROM python:3.14-slim AS minilm
+ARG MINILM_URL=https://storage.googleapis.com/opteryx/models/all-MiniLM-L6-v2/1110a243
+RUN mkdir /minilm && python -c "import urllib.request; \
+[urllib.request.urlretrieve(f'${MINILM_URL}/{f}', f'/minilm/{f}') for f in ('model.onnx', 'vocab.txt', 'LICENSE.md')]" \
+    && printf '%s  %s\n' \
+        6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452 /minilm/model.onnx \
+        07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3 /minilm/vocab.txt \
+    | sha256sum -c -
+
 # Stage 2: Final
 FROM python:3.14-slim
 
@@ -46,6 +59,12 @@ RUN --mount=type=secret,id=gar_token,required=true \
     UV_INDEX_OPTERYX_WHEELS_PASSWORD="$(cat /run/secrets/gar_token)" \
     uv sync --no-install-project || \
     (echo "uv sync failed; ensure pyproject.toml is present and valid in the build context" && exit 1)
+# onnxruntime for the MiniLM capability. opteryx-core only dlopens its native library, so
+# --no-deps keeps numpy/protobuf out; pinned exactly, as in worker.opteryx, so a rebuild cannot
+# change the runtime under the embedding identity.
+RUN uv pip install --no-cache --no-deps --python .venv/bin/python "onnxruntime==1.32.0"
+COPY --from=minilm /minilm /opt/minilm
+ENV OPTERYX_MINILM_MODEL_DIR=/opt/minilm
 
 # Copy service code
 COPY app ./app

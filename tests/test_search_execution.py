@@ -1,11 +1,12 @@
-"""$search (OData v4.01 §11.2.5.6) over a dataset's declared search column.
+"""$search (OData v4.01 §11.2.5.6) over a dataset's embedding index.
 
-The owner declares the column with
-`ALTER TABLE t SET TBLPROPERTIES ('search_column' = '<text column>')`; $search
-MATCHes it (embedding similarity, the engine's `MATCH ... AGAINST`), ANDed with
-$filter, and without $orderby ranks the rows most similar first. Plan tests run
-through execute_odata_query against the built-in $planets dataset, offline; the
-handler tests stand in for the one Firestore read that finds the column.
+The owner creates the index with `CREATE EMBEDDING INDEX <name> ON t (<text column>)`;
+$search MATCHes the text column it describes (the engine reads the stored vectors and
+embeds only the search text), ANDed with $filter, and without $orderby ranks the rows most
+similar first. Plan tests run through execute_odata_query, offline, against a local-store
+copy of $planets with an index made by a test embedder (the core static-hash kernel under
+a non-core identity: an index cannot pin the core one); the handler tests stand in for the
+one Firestore read that finds the column.
 """
 
 import json
@@ -17,8 +18,45 @@ from app.odata.expression_parser import ODataExpressionParser
 from app.routes.v4 import interface
 from app.routes.v4.interface import execute_odata_query
 
-TABLE = "$planets"
+TABLE = "ws.planets"
 SEARCH = ("name", "Mars")
+OWNER = [{"pattern": "*", "role": "owner"}]
+_TEST_IDENTITY = "test-hash:256"
+
+
+def _install(name, identity):
+    from draken.ops.kernels._kernel_registry import lookup_kernel
+    from opteryx.types.vectors.embedding_capability import register_embedding_capability
+
+    register_embedding_capability(name, 256, lookup_kernel("draken_embed")[0], identity)
+
+
+@pytest.fixture(scope="module")
+def indexed(tmp_path_factory):
+    """ws.planets: $planets on the local store, with an embedding index on `name`.
+
+    The index is created before any row is written, so every file carries vectors."""
+    import opteryx
+    from opteryx.connectors import register_workspace
+    from opteryx.connectors.local_store_connector import LocalStoreConnector
+    from opteryx.types.vectors.embedding_capability import CORE_EMBEDDING_IDENTITY
+
+    _install("test", _TEST_IDENTITY)
+    register_workspace("ws", LocalStoreConnector, store_root=str(tmp_path_factory.mktemp("search")))
+    session = opteryx.session(user="alice", access_policies=OWNER)
+    for sql in (
+        "CREATE TABLE ws.planets (id BIGINT, name VARCHAR)",
+        "CREATE EMBEDDING INDEX name_embedding ON ws.planets (name)",
+        "INSERT INTO ws.planets (id, name) SELECT id, name FROM $planets",
+    ):
+        for _ in session.execute_to_morsels(sql):
+            pass
+    yield
+    _install("static-hash", CORE_EMBEDDING_IDENTITY)
+
+
+def _query(**kwargs):
+    return execute_odata_query(table_name=TABLE, identity="alice", access_policies=OWNER, **kwargs)
 
 
 def _rows(result):
@@ -50,39 +88,41 @@ class TestParseSearch:
             self.parse(text)
 
 
+@pytest.mark.usefixtures("indexed")
 class TestSearchPlan:
     def test_matches_and_ranks_most_similar_first(self):
-        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH))
+        rows = _rows(_query(search=SEARCH))
         assert rows and rows[0]["name"] == "Mars"
 
-    def test_rank_column_is_carried_but_not_returned(self):
-        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, select_cols="id"))
+    def test_select_leaves_out_the_ranked_column(self):
+        rows = _rows(_query(search=SEARCH, select_cols="id"))
         assert rows[0] == {"id": 4}
 
     def test_orderby_replaces_the_ranking(self):
-        ranked = _rows(execute_odata_query(table_name=TABLE, search=SEARCH))
-        ordered = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, orderby_expr="id desc"))
+        ranked = _rows(_query(search=SEARCH))
+        ordered = _rows(_query(search=SEARCH, orderby_expr="id desc"))
         assert [r["id"] for r in ordered] == sorted((r["id"] for r in ranked), reverse=True)
 
     def test_filter_is_anded(self):
-        rows = _rows(execute_odata_query(table_name=TABLE, search=SEARCH, filter_expr="id ne 4"))
+        rows = _rows(_query(search=SEARCH, filter_expr="id ne 4"))
         assert all(r["name"] != "Mars" for r in rows)
 
     def test_count_counts_the_matches(self):
-        result = execute_odata_query(table_name=TABLE, search=SEARCH, count_requested=True)
+        result = _query(search=SEARCH, count_requested=True)
         assert result["total_count"] == result["row_count"]
         assert result["total_count"] < 9
 
     @pytest.mark.parametrize("threshold, matches", [(0.0, 5), (None, 1), (0.99, 0)])
     def test_threshold_sets_how_close_a_match_is(self, threshold, matches):
-        result = execute_odata_query(
-            table_name=TABLE, search=("name", "Mars planet"), match_threshold=threshold, count_requested=True
-        )
+        result = _query(search=("name", "Mars planet"), match_threshold=threshold, count_requested=True)
         assert result["row_count"] == matches
         assert result["total_count"] == matches
 
     def test_a_ranked_page_is_matched_after_it_is_taken(self):
-        """Ranked + $top: Order(COSINE_DISTANCE) -> Limit -> MATCH, so each row embeds once."""
+        """Ranked + $top: Order(COSINE_DISTANCE) -> Limit -> MATCH, so each row embeds once.
+
+        All three before $select's Project: they read the embedding index, which no
+        projection carries."""
         from opteryx.planner.logical_planner import LogicalPlanStepType
 
         from app.odata.odata_to_logical_plan import ODataLogicalPlanBuilder
@@ -94,12 +134,17 @@ class TestSearchPlan:
             nid = plan.ingoing_edges(nid)[0][0]
             chain.append(plan[nid])
         types = [s.node_type for s in chain]
-        assert types[:3] == [LogicalPlanStepType.Filter, LogicalPlanStepType.Limit, LogicalPlanStepType.Order]
-        assert chain[0].condition.value == "_MATCH_AGAINST"
-        assert chain[2].order_by[0][0].value == "COSINE_DISTANCE" and chain[2].order_by[0][1]
+        assert types[:4] == [
+            LogicalPlanStepType.Project,
+            LogicalPlanStepType.Filter,
+            LogicalPlanStepType.Limit,
+            LogicalPlanStepType.Order,
+        ]
+        assert chain[1].condition.value == "_MATCH_AGAINST"
+        assert chain[3].order_by[0][0].value == "COSINE_DISTANCE" and chain[3].order_by[0][1]
         # NULLS LAST: a row with no text has no distance and must not fill the page MATCH then empties.
-        assert chain[2].order_by[0][2] is False
-        assert LogicalPlanStepType.Filter not in types[1:]
+        assert chain[3].order_by[0][2] is False
+        assert LogicalPlanStepType.Filter not in types[2:]
 
     @pytest.mark.parametrize("threshold", [0.0, 0.2, None, 0.99])
     @pytest.mark.parametrize("top, skip", [(1, None), (2, None), (2, 1), (3, 2), (9, None), (2, 7)])
@@ -109,7 +154,7 @@ class TestSearchPlan:
         import opteryx
 
         search = ("name", "Mars planet")
-        session = opteryx.session()
+        session = opteryx.session(user="alice", access_policies=OWNER)
         if threshold is not None:
             for _ in session.execute_to_morsels(f"SET match_threshold = {threshold}"):
                 pass
@@ -121,15 +166,13 @@ class TestSearchPlan:
             )
             for value in morsel.column(b"id").to_pylist()
         ]
-        page = _rows(execute_odata_query(table_name=TABLE, search=search, match_threshold=threshold, top=top, skip=skip))
+        page = _rows(_query(search=search, match_threshold=threshold, top=top, skip=skip))
         start = skip or 0
         assert [r["id"] for r in page] == reference[start:start + top]
 
     def test_apply_is_refused(self):
         with pytest.raises(ValueError, match=r"\$apply"):
-            execute_odata_query(
-                table_name=TABLE, search=SEARCH, apply_expr="aggregate($count as Count)"
-            )
+            _query(search=SEARCH, apply_expr="aggregate($count as Count)")
 
 
 class _Dataset:
@@ -163,22 +206,24 @@ class TestSearchHandler:
         return store, calls
 
     def test_declared_column_is_searched(self, authenticated_client, monkeypatch):
-        store, calls = self._serve(monkeypatch, {"properties": {"search_column": "body"}})
+        store, calls = self._serve(monkeypatch, {"properties": {"embedding_column": "body"}})
         response = authenticated_client.get('/api/v4/ws/coll/notes?$search=slow "on battery"')
         assert response.status_code == 200, response.text
         assert store.path == ["ws", "coll", "datasets", "notes"]
         assert calls[0]["search"] == ("body", "slow on battery")
 
-    @pytest.mark.parametrize("data", [None, {}, {"properties": {"other": "x"}}])
+    @pytest.mark.parametrize(
+        "data", [None, {}, {"properties": {"other": "x"}}, {"properties": {"search_column": "body"}}]
+    )
     def test_undeclared_column_is_refused(self, authenticated_client, monkeypatch, data):
         _, calls = self._serve(monkeypatch, data)
         response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow")
         assert response.status_code == 400
-        assert "SET TBLPROPERTIES ('search_column'" in response.json()["error"]["message"]
+        assert "CREATE EMBEDDING INDEX" in response.json()["error"]["message"]
         assert calls == []
 
     def test_threshold_reaches_the_query(self, authenticated_client, monkeypatch):
-        _, calls = self._serve(monkeypatch, {"properties": {"search_column": "body"}})
+        _, calls = self._serve(monkeypatch, {"properties": {"embedding_column": "body"}})
         response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow&match_threshold=0.2")
         assert response.status_code == 200, response.text
         assert calls[0]["match_threshold"] == 0.2

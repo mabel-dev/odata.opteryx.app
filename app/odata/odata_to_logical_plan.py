@@ -188,6 +188,16 @@ class ODataLogicalPlanBuilder:
             self._add_exit_node()
             return self.plan
 
+        # Ranked by $search: ranked, paged and MATCHed before $select projects. The
+        # engine reads the search column's embedding index in its place (RAG design
+        # D-10), a column no projection carries, so nothing that reads it follows one.
+        if rank_search:
+            self.current_step_id = self._add_search_rank_node(*search)
+            if top is not None or skip is not None:
+                self.current_step_id = self._add_limit_node(top, skip)
+            if match_after_page:
+                self.current_step_id = self._add_search_node(*search)
+
         # Apply column projection (must come before ORDER BY). A bare wildcard
         # $select ("*", or no $select at all) immediately after an aggregation
         # step is left unresolved here — self._pending_aggregate_columns carries
@@ -195,22 +205,15 @@ class ODataLogicalPlanBuilder:
         # the same "$derived" reasons as the count_only branch above.
         is_wildcard_select = select_cols is not None and select_cols.strip() in ("", "*")
         if select_cols and not (self._pending_aggregate_columns is not None and is_wildcard_select):
-            self.current_step_id = self._add_project_node(
-                select_cols, orderby_expr, search[0] if rank_search else None
-            )
+            self.current_step_id = self._add_project_node(select_cols, orderby_expr)
 
         # Apply ORDER BY (after projection so ordered columns are available)
         if orderby_expr:
             self.current_step_id = self._add_order_node(orderby_expr)
-        elif rank_search:
-            self.current_step_id = self._add_search_rank_node(*search)
 
         # Apply LIMIT and OFFSET
-        if top is not None or skip is not None:
+        if not rank_search and (top is not None or skip is not None):
             self.current_step_id = self._add_limit_node(top, skip)
-
-        if match_after_page:
-            self.current_step_id = self._add_search_node(*search)
 
         # Add exit node
         self._add_exit_node()
@@ -459,15 +462,12 @@ class ODataLogicalPlanBuilder:
         self,
         select_cols: str,
         orderby_expr: Optional[str] = None,
-        rank_column: Optional[str] = None,
     ) -> int:
         """Add a Project node for column selection.
 
         Args:
             select_cols: OData $select expression (comma-separated columns)
             orderby_expr: OData $orderby expression to determine passthrough_columns
-            rank_column: the search column the `$search` ranking reads, carried
-                through when $select leaves it out
 
         Returns:
             Step ID of the project node
@@ -558,8 +558,6 @@ class ODataLogicalPlanBuilder:
                     )
                     col_node.query_column = col_name
                     passthrough_columns.append(col_node)
-        if rank_column is not None and selected_cols_list != ["*"] and rank_column not in selected_column_names:
-            passthrough_columns.append(self._search_column(rank_column))
 
         # except_columns is empty: OData $select has no EXCEPT modifier
         project_node = ProjectStep(

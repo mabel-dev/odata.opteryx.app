@@ -56,6 +56,13 @@ async def lifespan(app: FastAPI):
     project. Set `HEALTH_DEPENDENCY_CHECKS=false` to run without the probes.
     """
     preflight.run_startup_checks()
+    # `$search` embeds its prompt in this process (opteryx-core RAG design D-10) and the
+    # stored vectors are MiniLM, so embeddings must mean MiniLM here before any query is
+    # planned. Unguarded: without the model (OPTERYX_MINILM_MODEL_DIR, set by the
+    # Dockerfile) or onnxruntime's native library this instance does not start.
+    from opteryx.types.vectors.embedding_capability import install_minilm_capability
+
+    install_minilm_capability()
     if os.environ.get("WORKER_DIAGNOSTICS") == "1":
         # TEMPORARY - see app/worker_diagnostics.py.
         from app import worker_diagnostics

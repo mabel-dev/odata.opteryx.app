@@ -225,8 +225,9 @@ class DatasetInfo:
         #: The Firestore reference this document came from, so the schema or
         #: statement subcollection can be addressed without reconstructing a path.
         self.doc_ref = doc_ref
-        #: The `search_column` table property: the column `$search` matches, or
-        #: None when the owner declared none and the entity set is not searchable.
+        #: The `embedding_column` table property: the text column the embedding index
+        #: describes, which `$search` matches, or None when the table has no index and
+        #: the entity set is not searchable.
         self.search_column = search_column
         #: The `embedding_identity` table property: the embedder that made the
         #: embedding index's vectors, or None when the table has no index.
@@ -352,7 +353,7 @@ def _query_collection_group(
                         statement_id=data.get("statement-id"),
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
-                        search_column=(data.get("properties") or {}).get("search_column"),
+                        search_column=(data.get("properties") or {}).get("embedding_column"),
                         embedding_identity=(data.get("properties") or {}).get("embedding_identity"),
                     )
                 )
@@ -393,7 +394,7 @@ def _get_personal_datasets(db, identity: str) -> list[DatasetInfo]:
                         statement_id=data.get("statement-id"),
                         inline_schema=data.get("schema"),
                         doc_ref=doc.reference,
-                        search_column=(data.get("properties") or {}).get("search_column"),
+                        search_column=(data.get("properties") or {}).get("embedding_column"),
                         embedding_identity=(data.get("properties") or {}).get("embedding_identity"),
                     )
                 )

@@ -192,28 +192,28 @@ def _external_catalog_stub(workstream: str, collection: str, dataset: str) -> di
     return data if data.get("external-catalog") else None
 
 def _search_column(workstream: str, collection: str, dataset: str) -> str:
-    """The column `$search` matches: the dataset's `search_column` table property.
+    """The column `$search` matches: the text column the dataset's embedding index describes.
 
-    One document read, made only for a request that searches. The owner declares
-    the column with ALTER TABLE ... SET TBLPROPERTIES; without one there is
-    nothing to search, and the request is refused rather than searching some
-    column the owner never chose.
+    One document read, made only for a request that searches. The index is what makes a
+    table searchable (opteryx-core RAG design D-10): its `embedding_column` table property
+    names the text column, and the engine reads the stored vectors for it. Without an
+    index there is nothing to search, and the request is refused.
     """
     db = _get_firestore_client(database=_firestore_database())
     if db is None:
-        raise HTTPException(status_code=503, detail="catalog unavailable: cannot read the search column")
+        raise HTTPException(status_code=503, detail="catalog unavailable: cannot read the embedding index")
     document = (
         db.collection(workstream).document(collection).collection("datasets").document(dataset).get()
     )
     properties = (document.to_dict() or {}).get("properties") or {} if document.exists else {}
-    column = properties.get("search_column")
+    column = properties.get("embedding_column")
     if column is None:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"`{workstream}.{collection}.{dataset}` has no search column, so $search has "
-                f"nothing to match. Its owner declares one with `ALTER TABLE "
-                f"{workstream}.{collection}.{dataset} SET TBLPROPERTIES ('search_column' = '<text column>')`."
+                f"`{workstream}.{collection}.{dataset}` has no embedding index, so $search has "
+                f"nothing to match. Its owner creates one with `CREATE EMBEDDING INDEX <name> ON "
+                f"{workstream}.{collection}.{dataset} (<text column>)`."
             ),
         )
     return column
