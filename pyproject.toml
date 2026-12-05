@@ -19,7 +19,7 @@ dependencies = [
     "opteryx-core==0.10.9",
     "opteryx-catalog[kms]==0.4.207",
     "opteryx-access==0.2.21",
-    "opteryx-iceberg==0.2.2",
+    "opteryx-iceberg==0.2.3",
     "python-jose[cryptography]==3.5.0",
     "python-multipart==0.0.34",
     "requests==2.34.2",
