@@ -65,6 +65,8 @@ RUN --mount=type=secret,id=gar_token,required=true \
 RUN uv pip install --no-cache --no-deps --python .venv/bin/python "onnxruntime==1.32.0"
 COPY --from=minilm /minilm /opt/minilm
 ENV OPTERYX_MINILM_MODEL_DIR=/opt/minilm
+# MATCH's floor under MiniLM: measured over tarchia's facts, 0.5 drops 15% of relevant rows; ranking supplies precision.
+ENV MATCH_THRESHOLD=0.3
 
 # Copy service code
 COPY app ./app
