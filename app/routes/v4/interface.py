@@ -1832,7 +1832,7 @@ def read_dataset(
     skip: Optional[int] = Query(
         None,
         alias="$skip",
-        description="Skip N rows for pagination (server-driven). Requires $orderby: without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
+        description="Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
     ),
     orderby: Optional[str] = Query(
         None,
@@ -2013,8 +2013,11 @@ def read_dataset(
     # returns others: walking a 5000-row dataset in five pages of 1000
     # measures 5000 rows delivered but as few as 2999 of them distinct, and
     # the shortfall differs run to run. Reject it rather than serve a result
-    # that looks complete and is not.
-    if skip and not (orderby and orderby.strip()):
+    # that looks complete and is not. A $search without $orderby is ranked by
+    # similarity, which is an order: only rows with exactly equal scores (such
+    # as identical texts) have no fixed order between them, and may page
+    # unstably -- accepted (ruled 2026-12-05); there is no row key to break ties.
+    if skip and not (orderby and orderby.strip()) and search_text is None:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -2130,8 +2133,8 @@ def read_dataset(
 
     # Build @odata.nextLink if result was truncated.
     #
-    # This is emitted even when the caller gave no $orderby, in which case
-    # following it earns the "$skip requires $orderby" 400 raised above. That
+    # This is emitted even when the caller gave no $orderby (and no $search to
+    # rank by), in which case following it earns the "$skip requires $orderby" 400 raised above. That
     # is deliberate: the alternative -- withholding the link -- makes a
     # truncated page indistinguishable from the end of the data, which is the
     # silent undercount this rule exists to eliminate. A 400 naming the missing

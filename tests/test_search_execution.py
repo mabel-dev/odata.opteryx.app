@@ -244,6 +244,12 @@ class TestSearchHandler:
         assert response.status_code == 400
         assert message in response.json()["error"]["message"]
 
+    def test_ranked_search_pages_without_orderby(self, authenticated_client, monkeypatch):
+        _, calls = self._serve(monkeypatch, {"properties": {"embedding_column": "body"}})
+        response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow&$top=3&$skip=3")
+        assert response.status_code == 200, response.text
+        assert calls[0]["skip"] == 3
+
     def test_syntax_is_refused_before_the_catalog(self, client):
         response = client.get("/api/v4/ws/coll/notes?$search=a OR b")
         assert response.status_code == 400
