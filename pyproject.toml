@@ -9,11 +9,11 @@ description = "Opteryx OData Service"
 requires-python = '>=3.14'
 dependencies = [
     "Brotli==1.2.1",
-    "cryptography==50.0.2",
-    "fastapi==0.165.0",
+    "cryptography==51.0.1",
+    "fastapi==0.165.2",
     "google-cloud-firestore>=2.34.1",
-    "google-cloud-secret-manager==2.32.0",
-    "google-cloud-storage==3.17.1",
+    "google-cloud-secret-manager==2.33.0",
+    "google-cloud-storage==3.17.3",
     "gqlparser==0.0.5",
     "opteryx-shared-services[web,storage,secrets]==0.3.5",
     "opteryx-core==0.10.10",
