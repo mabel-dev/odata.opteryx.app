@@ -14,6 +14,7 @@ caller and that it is keyed on the caller's `billing_account` claim alone.
 from fnmatch import fnmatchcase
 
 from opteryx_access import DENY_ALL_ACCOUNT
+from opteryx_access import EVERY_ACCOUNT
 from opteryx_access import PLATFORM_READ_POLICY
 from opteryx_access import ROW_FILTERED_NAMESPACE
 
@@ -52,14 +53,14 @@ def test_every_platform_relation_is_covered_by_the_filter():
 
 
 def test_account_is_scoped_to_the_callers_own_account():
-    assert _predicate(SCOPED) == [("billing_account", "Eq", "acme")]
+    assert _predicate(SCOPED) == [[("billing_account", "Eq", "acme")], [("billing_account", "Eq", EVERY_ACCOUNT)]]
 
 
 def test_the_filter_reads_the_billing_account_claim_not_sub():
     """`billing_account_from_claims` falls back to `sub` for METERING. The filter
     must not: an identity named like a tenant's account would read its rows."""
     claims = {"identity": "acme", "sub": "acme"}
-    assert _predicate(claims) == [("billing_account", "Eq", DENY_ALL_ACCOUNT)]
+    assert _predicate(claims) == [[("billing_account", "Eq", DENY_ALL_ACCOUNT)], [("billing_account", "Eq", EVERY_ACCOUNT)]]
 
 
 def test_unknown_account_denies_rather_than_leaking():
@@ -68,7 +69,7 @@ def test_unknown_account_denies_rather_than_leaking():
         {"identity": None, "billing_account": None},
         {},
     ):
-        assert _predicate(claims) == [("billing_account", "Eq", DENY_ALL_ACCOUNT)]
+        assert _predicate(claims) == [[("billing_account", "Eq", DENY_ALL_ACCOUNT)], [("billing_account", "Eq", EVERY_ACCOUNT)]]
 
 
 def test_data_admin_is_exempt_whichever_way_the_claim_is_shaped():
@@ -82,15 +83,13 @@ def test_data_admin_is_exempt_whichever_way_the_claim_is_shaped():
 
 def test_other_entitlements_do_not_grant_exemption():
     claims = {"identity": "u", "billing_account": "acme", "entitlement": "user_admin"}
-    assert _predicate(claims) == [("billing_account", "Eq", "acme")]
+    assert _predicate(claims) == [[("billing_account", "Eq", "acme")], [("billing_account", "Eq", EVERY_ACCOUNT)]]
     assert DATA_ADMIN_ENTITLEMENT not in entitlements_from_claims(claims)
 
 
 def test_platform_jobs_are_exempt_by_identity_not_account():
     assert visibility_filters_for_caller({"identity": "xb500", "billing_account": "opteryx"}) == {}
-    assert _predicate({"identity": "joocer", "billing_account": "opteryx"}) == [
-        ("billing_account", "Eq", "opteryx")
-    ]
+    assert _predicate({"identity": "joocer", "billing_account": "opteryx"}) == [[("billing_account", "Eq", "opteryx")], [("billing_account", "Eq", EVERY_ACCOUNT)]]
 
 
 def test_no_policies_are_appended_to_the_token():
