@@ -1419,7 +1419,7 @@ def execute_odata_query(
             # opposite of the deny-all fallback described above -- a caller whose
             # policies came to nothing would be handed the whole catalog. Reachable
             # for an anonymous caller, whose claims carry no policies and for whom
-            # `access_policies_for_query` appends none. jobs.opteryx guards the same
+            # `get_access_policies_from_claims` returns []. jobs.opteryx guards the same
             # way, and pins it with a test.
             access_policies=access_policies or [],
             # The caller's entitlement names, bare. The engine's permission
@@ -1616,20 +1616,23 @@ def _caller_context(request: Request, table_name: str) -> SimpleNamespace:
     # Determine the caller's identity/access policies from their JWT claims so
     # Opteryx's permission checks are evaluated against the actual caller.
     from app.auth.permissions import (
-        access_policies_for_query,
         anonymous_may_read,
         entitlements_from_claims,
-        visibility_filters_from_claims,
+        get_access_policies_from_claims,
+        visibility_filters_for_caller,
     )
 
     claims = getattr(request.state, "claims", None) or {}
     identity = claims.get("identity")
-    access_policies = access_policies_for_query(claims)
+    # The token's own policies, nothing appended: what every signed-in caller
+    # reads without one (`public`, `platform`, ...) is opteryx-access's
+    # implicit grants, which the engine applies itself.
+    access_policies = get_access_policies_from_claims(claims)
     entitlements = sorted(entitlements_from_claims(claims))
     billing_account = claims.get("billing_account")
     # Row-level scoping. Always supplied: it denies rather than allows when the caller's
     # billing account is unknown, and Opteryx leaves unlisted relations unfiltered.
-    visibility_filters = visibility_filters_from_claims(claims)
+    visibility_filters = visibility_filters_for_caller(claims)
 
     if identity is None and not anonymous_may_read(claims, table_name):
         raise HTTPException(

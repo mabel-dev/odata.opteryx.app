@@ -6,7 +6,7 @@ nothing" hands them the whole catalog -- the exact opposite of the deny-all
 fallback the route intends.
 
 The list is empty rather than absent for an anonymous caller: their claims
-carry no policies, and `access_policies_for_query` appends none for a caller
+carry no policies, and `get_access_policies_from_claims` returns none for a caller
 with no identity. Before the engine's permission checks became pluggable this
 was masked by the separate anonymous-exemption gate; it should never have been
 relying on that.

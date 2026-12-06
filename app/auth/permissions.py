@@ -24,8 +24,9 @@ logger = get_logger()
 # library's inputs and reports the library's answer in OData's terms.
 
 
-# Entitlement that lifts row-level filtering entirely. Holders see every account's rows.
-DATA_ADMIN_ENTITLEMENT = "data_admin"
+# Entitlement that lifts row-level filtering entirely. Declared in opteryx-access
+# with the rest of the `platform.*` rule; re-exported for the routes gated on it.
+from opteryx_access import DATA_ADMIN_ENTITLEMENT  # noqa: E402,F401
 
 # Some consumers namespace entitlements (authorize.opteryx uses
 # "urn:opteryx:entitlement:user_admin"); the issuer currently emits them bare. Accept
@@ -98,144 +99,28 @@ def billing_account_from_claims(claims: Dict[str, Any]) -> Optional[str]:
     return billing_account or None
 
 
-# Every relation under the tenant-facing billing namespace. A PATTERN, not an
-# enumeration: `apply_visibility_filters` in opteryx-core fnmatches keys that hold a
-# glob metacharacter, so this covers relations that do not exist yet.
-#
-# That is the point. The enumerated list this replaces was fail-open by construction —
-# a relation nobody remembered to add was served UNFILTERED, silently — and it had
-# already drifted between these three services once, leaving the Flight door serving
-# every account's rollup rows. A namespace cannot drift.
-#
-# The admission rule this relies on: EVERY relation in `platform.billing.*` carries a
-# `billing_account` column. One that cannot raises ColumnNotFoundError rather than
-# serving rows, so a new dataset that forgets the column breaks loudly on first query
-# instead of leaking every tenant quietly.
-BILLING_NAMESPACE = "platform.billing.*"
-
-# Relations any AUTHENTICATED caller may read, regardless of the policies in their
-# token. Deliberately NARROWER than the filter above: the filter is fail-safe and
-# covers the whole namespace, the grant is what a tenant actually needs.
-#
-# `charges_daily` only. The namespace also holds the raw event stream
-# (`platform.billing.events`, which carries submitted SQL and the submitting user),
-# the account-state and attribution snapshots, and the intermediate usage rollups.
-# None of those are a tenant's business; all of them stay behind an explicit reader
-# policy or the data_admin exemption, while remaining row-filtered regardless.
-AUTHENTICATED_READ_RELATIONS = (
-    "platform.billing.charges_daily",
-    # The per-workspace breakdown behind the billing page's filter chips. Same
-    # rows as charges_daily, split by the workspace the usage happened in, with
-    # each workspace taking a share of the account's cost in proportion to its
-    # units. An allocation for reporting, not a charge — charges_daily remains
-    # the invoice.
-    "platform.billing.charges_daily_by_workspace",
-)
-
-# The same breakdown split by ACTOR — which identity ran the query — and NOT
-# granted to every authenticated caller. Within a shared billing account that
-# names individuals and their activity, so it is gated on `data_admin` rather
-# than handed out with the account's own billing.
-#
-# `data_admin` and not the member's `billing_role`: api-v2.md is explicit that
-# `billing_role` is ADVISORY ONLY ("deliberately *not* something a consumer
-# should enforce from the token alone"), because roles change inside a token's
-# lifetime and the authoritative check is a live re-read in billing.opteryx.
-# Deciding relation access from it would be exactly the enforcement that claim
-# says it is not for. Gating account owners properly needs either that claim
-# promoted to enforced, or a live membership lookup on the query path; neither
-# belongs in this change.
-ACTOR_BREAKDOWN_RELATION = "platform.billing.charges_daily_by_actor"
-
-# The UNPRICED usage layer, gated on `data_admin` for the same reason the actor
-# breakdown is: it is platform-wide and it is nobody's invoice.
-#
-# `charges_daily` drops usage it cannot attribute to an account. That is
-# deliberate — NOTE 3 in xb500.opteryx's platform_billing_relations.sql: a gap
-# someone has to explain must surface as a missing row, never silently become
-# £0. Right for an invoice, wrong for an operator dashboard, which needs to see
-# that usage precisely BECAUSE it is unattributed. These two views are the same
-# numbers before that drop, and they are what platform-health reads; the billing
-# surfaces go on reading the charge views.
-#
-# NOT added to AUTHENTICATED_READ_RELATIONS: they carry every account's rows and
-# are no tenant's business. A data_admin is already exempt from the row filter,
-# so this widens which relations an admin may name — not what any account can
-# learn about another.
-PLATFORM_USAGE_RELATIONS = (
-    "platform.billing.usage_daily",
-    "platform.billing.usage_hourly",
-)
+# `platform.*` (billing, usage, audit) is NOT decided here either. Any signed-in
+# caller may read it -- an implicit floor grant in opteryx-access, so it reaches
+# the engine's own gate, views and the relations they expand to alike -- and its
+# rows are filtered to the caller's billing account by
+# `opteryx_access.visibility_filters`. This service only supplies the inputs.
 
 
-def access_policies_for_query(claims: Dict[str, Any]) -> List[Dict[str, str]]:
-    """Access policies for executing a query, including authenticated-read grants.
+def visibility_filters_for_caller(claims: Dict[str, Any]) -> Dict[str, Any]:
+    """The engine's `visibility_filters=` for this caller, as opteryx-access rules.
 
-    This is the caller's own policies plus a reader grant on AUTHENTICATED_READ_RELATIONS
-    when the caller is authenticated.
-
-    Kept separate from `get_access_policies_from_claims` on purpose: these are grants
-    for *executing* a query, not statements about what the caller owns, so they should
-    not surface the named relations in the service document or $metadata listings.
-    Both paths now fnmatch the full relation name (see `read_grant_for_relation`), so
-    routing them through the listing paths would no longer widen access — it would just
-    advertise relations the caller never asked for.
+    The account is the token's `billing_account` claim and nothing else -- not
+    the `sub` fallback `billing_account_from_claims` uses for metering, which
+    would let an identity that happens to share a tenant's account name read
+    that tenant's rows. A missing claim yields the deny-all filter, never `{}`.
     """
-    policies = list(get_access_policies_from_claims(claims))
+    from opteryx_access import visibility_filters
 
-    if claims.get("identity"):
-        policies.extend({"pattern": r, "role": "reader"} for r in AUTHENTICATED_READ_RELATIONS)
-        # The actor breakdown names individuals, so it is granted separately and
-        # only to data_admin. Added here rather than to the tuple above so an
-        # ordinary member of a shared billing account cannot read who ran what.
-        if DATA_ADMIN_ENTITLEMENT in entitlements_from_claims(claims):
-            policies.append({"pattern": ACTOR_BREAKDOWN_RELATION, "role": "reader"})
-            policies.extend(
-                {"pattern": r, "role": "reader"} for r in PLATFORM_USAGE_RELATIONS
-            )
-
-    return policies
-
-
-# Deny-all predicate. Opteryx documents an empty list as "no rows visible", but that
-# path builds an `Eq(True, False)` literal comparison which the c-native execution engine
-# cannot compile — it raises NotSupportedError ("filter predicate outside the c-native
-# kernel set") instead of returning nothing, so callers get a 500 rather than an empty
-# result. Matching the account against a value it can never hold achieves the same thing
-# through a kernel that does exist. A NUL byte cannot appear in a JWT claim or a Firestore
-# collection name, so nothing can collide with this.
-_DENY_ALL_ACCOUNT = "\x00__deny_all__"
-
-
-def visibility_filters_from_claims(claims: Dict[str, Any]) -> Dict[str, Any]:
-    """Build Opteryx row-level visibility filters for the caller.
-
-    Opteryx keys these by relation name and applies them only to relations present in
-    the dict — an absent relation is returned UNFILTERED. That makes this fail-open, so
-    every billing relation is always given an entry: either a real predicate, or one
-    that matches nothing. Never return `{}` for a caller we cannot identify; that would
-    serve every account's billing data rather than none of it.
-
-    Both the base table and the materialized rollups are keyed, because which one a
-    query scans depends on which one it names — the rollups no longer expand into the
-    base table.
-
-    Filters for relations the query never touches cost nothing, so this is applied to
-    every request rather than being special-cased per endpoint.
-
-    Callers holding the data_admin entitlement are exempt: they get an empty dict, which
-    Opteryx treats as "no filtering", so they see every account's rows.
-
-    Returns:
-        dict: {relation_name: DNF predicate list}, suitable for
-              `visibility_filters=` on the Opteryx planner entry points.
-    """
-    if DATA_ADMIN_ENTITLEMENT in entitlements_from_claims(claims):
-        return {}
-
-    billing_account = claims.get("billing_account") or _DENY_ALL_ACCOUNT
-
-    return {BILLING_NAMESPACE: [("billing_account", "Eq", billing_account)]}
+    return visibility_filters(
+        identity=claims.get("identity"),
+        billing_account=claims.get("billing_account"),
+        entitlements=entitlements_from_claims(claims),
+    )
 
 
 def convert_policies_for_opteryx(policies: Optional[list]) -> List[Dict[str, str]]:
@@ -358,11 +243,20 @@ def read_access(
         grants = grants_from_policies(policies)
     if not can_perform_action(grants, relation, "READ", identity=identity):
         return None
-    implicit = implicit_access(relation, identity)
+    # Reported in the order the library decides: capping implicit grants, then
+    # issued policies, then the floor (`platform.*`) that only adds READ.
+    implicit = implicit_access(relation, identity, include_floor=False)
     if implicit is not None:
         held, label = implicit
         return held.role, label
-    return read_grant_for_relation(policies, relation)
+    issued = read_grant_for_relation(policies, relation)
+    if issued is not None:
+        return issued
+    floor = implicit_access(relation, identity)
+    if floor is not None:
+        held, label = floor
+        return held.role, label
+    return None
 
 
 def without_anonymous_policies(
