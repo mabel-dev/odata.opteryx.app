@@ -487,40 +487,57 @@ FIELDNOTES_SUBCOLLECTION = "items"
 
 
 def _fieldnote_visible(
-    workspace: str, reads: list[str], identity: str | None, grants: list
+    workspace: str,
+    name: str,
+    reads: list[str],
+    identity: str | None,
+    published: list,
+    own: list,
 ) -> bool:
     """Whether the caller may see ONE fieldnote in `workspace` listed.
 
-    THE ONE PLACE that decides it. Per fieldnote, by what it reads: listed
-    only when the caller may READ every dataset in its `reads` (each relative
-    to `workspace`), decided by opteryx-access exactly as the dataset listing
-    decides each dataset - so a fieldnote over data published to `anonymous`
-    (`opteryx.benchmarks`, `opteryx.coverage`) is listed to everyone, signed in
-    or not, and one over anything else in the same workspace is listed to no
-    one without a grant on that.
+    THE ONE PLACE that decides it here, and control.opteryx's rule for opening
+    one (its `_may_read_fieldnote`), answered by opteryx-access. Either:
 
-    Not per workspace, which is what this was: "anyone who can READ the
-    workspace, however narrowly" listed every `opteryx` fieldnote to every
-    account, because every token carries the published `opteryx.benchmarks`
-    reader grant - while a tokenless caller, whose workspace roles ignore
-    those grants, saw none of them, not even the public ones.
+      granted  READ on the fieldnote itself, `{workspace}.fieldnotes.{name}`
+               (`fieldnote_resource`; `{workspace}.fieldnotes.*` and
+               `{workspace}.*` match it too). Issued to `anonymous`, it
+               PUBLISHES the fieldnote: listed to everyone, tokenless
+               included - how `opteryx`'s benchmarks and coverage are public.
+               `demo`'s are open by its implicit grant.
+      reads    signed in, and the caller's OWN grants - `own`, never the
+               ones published to `anonymous` that every token also carries -
+               READ every dataset in its `reads` (relative to `workspace`).
+               One that records no reads needs READ over the whole workspace.
 
-    A fieldnote that records no `reads` (prose only, or saved before control
-    recorded them) has nothing to decide by, so it needs READ over the WHOLE
-    workspace: that never lets a narrow grant reach it, and `demo`'s stay
-    visible to everyone through the implicit `demo.*`.
+    So publishing a table never publishes the fieldnotes over it, and a
+    narrow grant reaches only the fieldnotes over what it covers. It used to
+    be "anyone who can READ the workspace, however narrowly", which listed
+    every `opteryx` fieldnote to every account through the published
+    `opteryx.benchmarks` grant.
+
+    `published` is the grants issued to `anonymous`; `own` is the caller's
+    own (empty for a tokenless caller).
     """
     from opteryx_access import can_perform_action
     from opteryx_access import can_perform_workspace_action
+    from opteryx_access import fieldnote_resource
     from opteryx_access import implicit_grants
 
+    resource = fieldnote_resource(workspace, name)
+    if can_perform_action(published, resource, "READ", identity=None):
+        return True
+    if not identity:
+        return False
+    if can_perform_action(own, resource, "READ", identity=identity):
+        return True
     if reads:
         return all(
-            can_perform_action(grants, f"{workspace}.{dataset}", "READ", identity=identity)
+            can_perform_action(own, f"{workspace}.{dataset}", "READ", identity=identity)
             for dataset in reads
         )
     return can_perform_workspace_action(
-        list(grants) + list(implicit_grants(identity)), workspace, "READ"
+        list(own) + list(implicit_grants(identity)), workspace, "READ"
     )
 
 
@@ -538,7 +555,7 @@ def _fieldnotes_editable(workspace: str, identity: str | None, grants: list) -> 
 
 
 def _get_fieldnotes(
-    db, workspace_ids: set[str], identity: str | None, grants: list
+    db, workspace_ids: set[str], identity: str | None, published: list, own: list
 ) -> list[dict]:
     """The fieldnotes the caller may see, for `Custom.Fieldnotes`.
 
@@ -572,11 +589,11 @@ def _get_fieldnotes(
         docs = list(items.stream())
         if not docs:
             continue
-        can_edit = _fieldnotes_editable(workspace, identity, grants)
+        can_edit = _fieldnotes_editable(workspace, identity, own)
         for doc in docs:
             data = doc.to_dict() or {}
             reads = list(data.get("reads") or [])
-            if not _fieldnote_visible(workspace, reads, identity, grants):
+            if not _fieldnote_visible(workspace, doc.id, reads, identity, published, own):
                 continue
             fieldnotes.append(
                 {
@@ -881,7 +898,7 @@ def get_service_document(
         )
         all_datasets = _get_workspace_datasets(db, anonymous_workspaces, include_unlisted=True)
         all_datasets.extend(_get_tasks(db, anonymous_workspaces, include_unlisted=True))
-        fieldnotes = _get_fieldnotes(db, anonymous_workspaces, None, anonymous_grants)
+        fieldnotes = _get_fieldnotes(db, anonymous_workspaces, None, anonymous_grants, [])
         filtered_datasets = []
         for dataset in all_datasets:
             access = read_access(
@@ -947,9 +964,6 @@ def get_service_document(
         # personal tasks are discovered; every other identity's are dropped
         # below, by the same rule that drops their datasets.
         all_datasets.extend(_get_tasks(db, workspace_ids | {"personal"}))
-        # `personal` is NOT added here: fieldnotes are stored per workspace
-        # name, and there is no per-identity personal store to list.
-        fieldnotes = _get_fieldnotes(db, workspace_ids, identity, caller_grants)
 
         # The caller's policies without the ones published to `anonymous`, which
         # every token carries alongside the caller's own (see
@@ -970,6 +984,18 @@ def get_service_document(
             caller_grants
             if len(own_policies) == len(access_policies_list)
             else grants_from_policies(own_policies)
+        )
+
+        # Decided per fieldnote from the two apart: what is published to
+        # `anonymous`, and what the caller holds in their own right (see
+        # _fieldnote_visible). `personal` is NOT added: fieldnotes are stored
+        # per workspace name, and there is no per-identity personal store.
+        fieldnotes = _get_fieldnotes(
+            db,
+            workspace_ids,
+            identity,
+            grants_from_policies(convert_policies_for_opteryx(anonymous_policy_claim())),
+            own_grants,
         )
 
         # Filter datasets by read permission

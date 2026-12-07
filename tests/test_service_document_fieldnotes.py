@@ -4,9 +4,11 @@ Fieldnotes (formerly notebooks, mabel-dev/opteryx.app#573) are listed beside
 `value`, never in it: they hold no rows and sit beside a workspace's
 collections. Pinned here:
 
-  RULE    `_fieldnote_visible` is the one decision, per fieldnote: the caller
-          may READ every dataset it `reads`, as opteryx-access answers it;
-          one that records no reads needs READ over the whole workspace.
+  RULE    `_fieldnote_visible` is the one decision, per fieldnote, and
+          control.opteryx's for opening one: READ on the fieldnote itself
+          (published, when issued to `anonymous`), or, signed in, the
+          caller's OWN READ on every dataset it `reads` - never by data
+          published to `anonymous`. No reads: the whole workspace.
   READ    `_get_fieldnotes` lists nothing the caller cannot see, fetches
           only the listing fields, and sorts its answer.
   EXTRA   Each entry carries its lineage (`reads`, fully qualified), whether
@@ -26,53 +28,67 @@ from app.routes.v4 import service_document as sd
 
 
 # What every token carries, and what the tokenless claim is: the policies
-# published to `anonymous` (app.auth.anonymous).
+# issued to `anonymous` (app.auth.anonymous). `opteryx`'s, as they are live:
+# the data behind two fieldnotes, and those two fieldnotes themselves.
 PUBLISHED = grants_from_policies(
     [
         {"pattern": "opteryx.benchmarks.*", "role": "reader"},
         {"pattern": "opteryx.coverage.*", "role": "reader"},
+        {"pattern": "opteryx.fieldnotes.benchmarks", "role": "reader"},
+        {"pattern": "opteryx.fieldnotes.coverage", "role": "reader"},
     ]
 )
+DATA_ONLY = grants_from_policies([{"pattern": "opteryx.benchmarks.*", "role": "reader"}])
 
 
-def test_a_fieldnote_over_published_data_is_visible_to_everyone():
-    reads = ["benchmarks.summary", "coverage.native"]
-    assert sd._fieldnote_visible("opteryx", reads, None, PUBLISHED)
-    assert sd._fieldnote_visible("opteryx", reads, "alice", PUBLISHED)
+def visible(workspace, name, reads, identity, published=(), own=()):
+    return sd._fieldnote_visible(workspace, name, reads, identity, list(published), list(own))
 
 
-def test_the_published_grant_does_not_reach_the_rest_of_the_workspace():
-    """The bug: a reader of `opteryx.benchmarks` was listed every `opteryx`
-    fieldnote, because visibility was decided per workspace."""
-    assert not sd._fieldnote_visible("opteryx", ["ops.findings"], "alice", PUBLISHED)
-    assert not sd._fieldnote_visible("opteryx", ["ops.findings"], None, PUBLISHED)
+def test_a_published_fieldnote_is_visible_to_everyone():
+    for identity in (None, "alice"):
+        assert visible("opteryx", "benchmarks", ["benchmarks.telemetry"], identity, PUBLISHED)
 
 
-def test_every_read_must_be_readable_not_just_one():
-    reads = ["benchmarks.summary", "ops.findings"]
-    assert not sd._fieldnote_visible("opteryx", reads, "alice", PUBLISHED)
+def test_publishing_one_fieldnote_does_not_reach_the_others():
+    """The bug: every account holds the published `opteryx.benchmarks` read,
+    and every `opteryx` fieldnote was listed to every account through it."""
+    for identity in (None, "alice"):
+        assert not visible("opteryx", "storage", ["ops.storage_physical_daily_by_kind"], identity, PUBLISHED)
 
 
-def test_a_grant_on_what_it_reads_is_enough():
-    grants = grants_from_policies([{"pattern": "erp.sales.*", "role": "reader"}])
-    assert sd._fieldnote_visible("erp", ["sales.orders"], "alice", grants)
-    assert not sd._fieldnote_visible("erp", ["ledger.entries"], "alice", grants)
-    assert not sd._fieldnote_visible("ledger", ["sales.orders"], "alice", grants)
+def test_publishing_data_does_not_publish_the_fieldnotes_over_it():
+    for identity in (None, "alice"):
+        assert not visible("opteryx", "benchmarks", ["benchmarks.telemetry"], identity, DATA_ONLY)
+
+
+def test_own_grants_on_everything_it_reads_are_enough():
+    own = grants_from_policies([{"pattern": "erp.sales.*", "role": "reader"}])
+    assert visible("erp", "q4", ["sales.orders"], "alice", own=own)
+    assert not visible("erp", "q4", ["sales.orders", "ledger.entries"], "alice", own=own)
+    assert not visible("erp", "q4", ["ledger.entries"], "alice", own=own)
+    assert not visible("ledger", "q4", ["sales.orders"], "alice", own=own)
+
+
+def test_a_grant_on_the_fieldnote_itself_is_enough():
+    own = grants_from_policies([{"pattern": "erp.fieldnotes.q4", "role": "reader"}])
+    assert visible("erp", "q4", ["ledger.entries"], "alice", own=own)
+    assert not visible("erp", "q5", ["ledger.entries"], "alice", own=own)
 
 
 def test_demo_and_public_follow_their_implicit_grants():
-    assert sd._fieldnote_visible("demo", ["security.epss"], None, [])
-    assert sd._fieldnote_visible("demo", ["security.epss"], "alice", [])
-    assert not sd._fieldnote_visible("public", ["demo.users"], None, [])
-    assert sd._fieldnote_visible("public", ["demo.users"], "alice", [])
+    for reads in (["security.epss"], []):
+        assert visible("demo", "cve", reads, None)
+        assert visible("demo", "cve", reads, "alice")
+        assert not visible("public", "users", reads, None)
+        assert visible("public", "users", reads, "alice")
 
 
 def test_no_reads_needs_the_whole_workspace():
-    assert sd._fieldnote_visible("demo", [], None, [])
-    assert not sd._fieldnote_visible("opteryx", [], "alice", PUBLISHED)
-    assert not sd._fieldnote_visible("opteryx", [], None, PUBLISHED)
+    narrow = grants_from_policies([{"pattern": "opteryx.ops.*", "role": "reader"}])
     whole = grants_from_policies([{"pattern": "opteryx.*", "role": "reader"}])
-    assert sd._fieldnote_visible("opteryx", [], "alice", whole)
+    assert not visible("opteryx", "notes", [], "alice", DATA_ONLY, narrow)
+    assert visible("opteryx", "notes", [], "alice", own=whole)
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +172,7 @@ def test_lists_visible_fieldnotes_sorted_with_titles():
         }
     )
 
-    listed = sd._get_fieldnotes(db, {"demo"}, None, [])
+    listed = sd._get_fieldnotes(db, {"demo"}, None, [], [])
 
     assert [(n["name"], n["title"], n["description"]) for n in listed] == [
         ("arrivals", "arrivals", ""),
@@ -167,15 +183,15 @@ def test_lists_visible_fieldnotes_sorted_with_titles():
 def test_lists_nothing_the_caller_cannot_see():
     db = _FakeFirestore({"erp/$fieldnotes/items": [_Doc("secret", {"title": "Secret"})]})
 
-    assert sd._get_fieldnotes(db, {"erp", "public"}, "alice", []) == []
+    assert sd._get_fieldnotes(db, {"erp", "public"}, "alice", [], []) == []
 
 
 def test_lists_only_the_published_fieldnotes_of_a_workspace():
     db = _FakeFirestore(
         {
             "opteryx/$fieldnotes/items": [
-                _Doc("bench", {"reads": ["benchmarks.summary"]}),
-                _Doc("cover", {"reads": ["coverage.native", "coverage.native_files"]}),
+                _Doc("benchmarks", {"reads": ["benchmarks.telemetry"]}),
+                _Doc("coverage", {"reads": ["coverage.native", "coverage.native_files"]}),
                 _Doc("ops", {"reads": ["ops.findings"]}),
                 _Doc("notes", {}),
             ]
@@ -183,14 +199,14 @@ def test_lists_only_the_published_fieldnotes_of_a_workspace():
     )
 
     for identity in (None, "alice"):
-        listed = sd._get_fieldnotes(db, {"opteryx"}, identity, PUBLISHED)
-        assert [n["name"] for n in listed] == ["bench", "cover"]
+        listed = sd._get_fieldnotes(db, {"opteryx"}, identity, PUBLISHED, [])
+        assert [n["name"] for n in listed] == ["benchmarks", "coverage"]
 
 
 def test_fetches_only_the_listing_fields_never_the_definition():
     db = _FakeFirestore({"public/$fieldnotes/items": [_Doc("a", {"title": "A"})]})
 
-    sd._get_fieldnotes(db, {"public"}, "alice", [])
+    sd._get_fieldnotes(db, {"public"}, "alice", [], [])
 
     assert db.selected == [("public/$fieldnotes/items", ["title", "description", "reads"])]
 
@@ -200,7 +216,7 @@ def test_reads_are_fully_qualified_and_missing_reads_are_none():
         {"demo/$fieldnotes/items": [_Doc("cve", {"reads": ["security.epss", "security.cisa_kev"]}), _Doc("old", {})]}
     )
 
-    listed = {n["name"]: n for n in sd._get_fieldnotes(db, {"demo"}, None, [])}
+    listed = {n["name"]: n for n in sd._get_fieldnotes(db, {"demo"}, None, [], [])}
 
     assert listed["cve"]["reads"] == ["demo.security.epss", "demo.security.cisa_kev"]
     assert listed["old"]["reads"] == []
@@ -212,21 +228,21 @@ def test_can_edit_needs_write_over_the_whole_workspace():
     part = grants_from_policies([{"pattern": "erp.sales.*", "role": "writer"}])
     reader = grants_from_policies([{"pattern": "erp.*", "role": "reader"}])
 
-    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", whole)[0]["can_edit"] is True
-    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", part)[0]["can_edit"] is False
-    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", reader)[0]["can_edit"] is False
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", [], whole)[0]["can_edit"] is True
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", [], part)[0]["can_edit"] is False
+    assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", [], reader)[0]["can_edit"] is False
 
 
 def test_nobody_anonymous_edits_demo():
     db = _FakeFirestore({"demo/$fieldnotes/items": [_Doc("cve", {})]})
-    [note] = sd._get_fieldnotes(db, {"demo"}, None, [])
+    [note] = sd._get_fieldnotes(db, {"demo"}, None, [], [])
     assert note["can_edit"] is False and "starred" not in note
     assert db.read == ["demo/$fieldnotes/items"]
 
 
 def test_a_workspace_with_no_fieldnotes_reads_only_its_items():
     db = _FakeFirestore({})
-    assert sd._get_fieldnotes(db, {"public"}, "alice", []) == []
+    assert sd._get_fieldnotes(db, {"public"}, "alice", [], []) == []
     assert db.read == ["public/$fieldnotes/items"]
 
 
@@ -247,7 +263,7 @@ class _Request:
 def _document(monkeypatch, claims, fieldnotes):
     seen = {}
 
-    def fake_get_fieldnotes(db, ids, identity, grants):
+    def fake_get_fieldnotes(db, ids, identity, published, own):
         seen.update(ids=set(ids), identity=identity)
         return fieldnotes
 

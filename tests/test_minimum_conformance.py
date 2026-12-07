@@ -75,7 +75,7 @@ class TestItem1ServiceDocument:
             source="Table",
         )
         monkeypatch.setattr(sd, "_get_firestore_client", lambda **kwargs: object())
-        monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, grants: [])
+        monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, published, own: [])
         monkeypatch.setattr(sd, "_get_personal_datasets", lambda db, identity: [])
         monkeypatch.setattr(sd, "_get_workspace_datasets", lambda db, ids, **_kw: [table])
         monkeypatch.setattr(sd, "_drop_unlistable_workspaces", lambda db, ids, **_kw: ids)
@@ -153,7 +153,7 @@ class TestItem4ODataVersionHeader:
 
     def test_present_on_service_document_route(self, monkeypatch):
         monkeypatch.setattr(sd, "_get_firestore_client", lambda **kwargs: object())
-        monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, grants: [])
+        monkeypatch.setattr(sd, "_get_fieldnotes", lambda db, ids, identity, published, own: [])
         monkeypatch.setattr(sd, "_get_personal_datasets", lambda db, identity: [])
         monkeypatch.setattr(sd, "_get_workspace_datasets", lambda db, ids, **_kw: [])
         monkeypatch.setattr(sd, "_drop_unlistable_workspaces", lambda db, ids, **_kw: ids)
