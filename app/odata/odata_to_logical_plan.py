@@ -488,6 +488,17 @@ class ODataLogicalPlanBuilder:
         if self.current_step_id is not None:
             prev_node = self.plan[self.current_step_id]
 
+        # apply_builder follows every aggregation with a Project of its output
+        # columns (see apply_builder._add_output_project): validate against the
+        # aggregation behind it.
+        if prev_node is not None and prev_node.node_type == LogicalPlanStepType.Project:
+            upstream = [self.plan[source] for source, _, _ in self.plan.ingoing_edges(self.current_step_id)]
+            if len(upstream) == 1 and upstream[0].node_type in (
+                LogicalPlanStepType.AggregateAndGroup,
+                LogicalPlanStepType.Aggregate,
+            ):
+                prev_node = upstream[0]
+
         if prev_node is not None and prev_node.node_type in (
             LogicalPlanStepType.AggregateAndGroup,
             LogicalPlanStepType.Aggregate,

@@ -91,10 +91,14 @@ class TestFilterApplyOrder:
 
         apply_idx = node_names.index("AggregateAndGroup")
         filter_idx = node_names.index("Filter")
-        project_idx = node_names.index("Project")
+        # Two Projects: the aggregate's outputs (apply_builder._add_output_project),
+        # then $select's.
+        output_project_idx = node_names.index("Project")
+        select_project_idx = len(node_names) - 1 - node_names[::-1].index("Project")
 
-        assert apply_idx < filter_idx < project_idx, (
-            f"Order should be Apply({apply_idx}) → Filter({filter_idx}) → Project({project_idx})"
+        assert apply_idx < output_project_idx < filter_idx < select_project_idx, (
+            f"Order should be Apply({apply_idx}) → Project({output_project_idx}) → "
+            f"Filter({filter_idx}) → Project({select_project_idx})"
         )
 
     def test_filter_apply_with_orderby(self):
