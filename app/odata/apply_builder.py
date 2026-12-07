@@ -93,11 +93,9 @@ def _add_output_project(odata_builder: Any, build_outputs) -> int:
     `build_outputs` makes fresh nodes: the binder rewrites the nodes it binds,
     so the Project must not share them with the aggregate step.
 
-    Not after a `compute(...)` in the same pipeline (the caller skips it): the
-    engine binds each Project's new columns into one `$project` schema and a
-    second Project replaces the first's, so a computed group key projected
-    here vanishes and `compute(id mod 3 as B)/groupby((B), ...)` + `$orderby=B`
-    would break. `$select=B` on that shape already does, for the same reason.
+    After a `compute(...)` this is a second Project stacked on the compute's,
+    which needs opteryx-core >= 0.10.13: before it, the second Project replaced
+    the first's `$project` schema and a computed group key vanished.
     """
     project_node = ProjectStep(columns=build_outputs(), passthrough_columns=[], except_columns=[])
     odata_builder.current_step_id = odata_builder._add_node(project_node)
@@ -124,8 +122,6 @@ class ApplyLogicalPlanBuilder:
         pipeline = parse_apply(apply_expr)
 
         last_step = odata_builder.current_step_id
-        # See _add_output_project: no output Project once a compute has made one.
-        computed = False
 
         for transform in pipeline.transformations:
             if isinstance(transform, FilterTransform):
@@ -139,7 +135,6 @@ class ApplyLogicalPlanBuilder:
                 # yr)/groupby((yr), ...) is the only way to group by a
                 # derived value, since groupby takes property names only.
                 odata_builder.current_step_id = odata_builder._add_compute_node(transform.compute_expr)
-                computed = True
                 last_step = odata_builder.current_step_id
 
             elif isinstance(transform, GroupByTransform):
@@ -168,8 +163,7 @@ class ApplyLogicalPlanBuilder:
                 # See ODataLogicalPlanBuilder._pending_aggregate_columns: Exit
                 # can't resolve a wildcard against this node's output directly.
                 odata_builder._pending_aggregate_columns = group_cols + aggs
-                if not computed:
-                    last_step = _add_output_project(odata_builder, lambda: [c for part in _outputs() for c in part])
+                last_step = _add_output_project(odata_builder, lambda: [c for part in _outputs() for c in part])
 
             elif isinstance(transform, AggregateTransform):
                 def _aggregates(transform=transform, arena=odata_builder.arena):
@@ -192,8 +186,7 @@ class ApplyLogicalPlanBuilder:
                 last_step = odata_builder._add_node(agg_node)
                 odata_builder.current_step_id = last_step
                 odata_builder._pending_aggregate_columns = aggs
-                if not computed:
-                    last_step = _add_output_project(odata_builder, _aggregates)
+                last_step = _add_output_project(odata_builder, _aggregates)
 
             else:
                 transform_type = type(transform).__name__

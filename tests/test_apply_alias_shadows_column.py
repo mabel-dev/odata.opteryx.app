@@ -58,8 +58,9 @@ def test_ungrouped_aggregate_alias_that_shadows_its_operand():
     assert rows == [{"gravity": 23.1}]
 
 
-def test_computed_group_key_still_orders():
-    # No output Project after a compute (see apply_builder._add_output_project).
+def test_computed_group_key_orders():
+    # Two stacked Projects (the compute's, then the aggregate outputs'): needs
+    # opteryx-core >= 0.10.13, where the second no longer replaces the first's.
     rows = _rows(
         execute_odata_query(
             table_name=TABLE,
@@ -68,3 +69,28 @@ def test_computed_group_key_still_orders():
         )
     )
     assert [row["Bucket"] for row in rows] == [0, 1, 2]
+
+
+def test_computed_group_key_selects():
+    # Failed before opteryx-core 0.10.13 with "Column *Bucket* cannot be found".
+    rows = _rows(
+        execute_odata_query(
+            table_name=TABLE,
+            apply_expr="compute(id mod 3 as Bucket)/groupby((Bucket), aggregate($count as Count))",
+            select_cols="Bucket,Count",
+            orderby_expr="Bucket",
+        )
+    )
+    assert rows == [{"Bucket": 0, "Count": 3}, {"Bucket": 1, "Count": 3}, {"Bucket": 2, "Count": 3}]
+
+
+def test_computed_group_key_alias_that_shadows_its_operand():
+    rows = _rows(
+        execute_odata_query(
+            table_name=TABLE,
+            apply_expr="compute(id mod 3 as Bucket)/groupby((Bucket), aggregate(gravity with max as gravity))",
+            orderby_expr="gravity desc",
+        )
+    )
+    gravities = [row["gravity"] for row in rows]
+    assert len(rows) == 3 and gravities == sorted(gravities, reverse=True)
