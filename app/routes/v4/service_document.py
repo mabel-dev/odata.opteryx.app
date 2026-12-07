@@ -486,23 +486,41 @@ FIELDNOTES_DOC = "$fieldnotes"
 FIELDNOTES_SUBCOLLECTION = "items"
 
 
-def _fieldnotes_visible(workspace: str, identity: str | None, grants: list) -> bool:
-    """Whether the caller may see the fieldnotes in `workspace` listed.
+def _fieldnote_visible(
+    workspace: str, reads: list[str], identity: str | None, grants: list
+) -> bool:
+    """Whether the caller may see ONE fieldnote in `workspace` listed.
 
-    THE ONE PLACE that decides it, so per-fieldnote permissions can replace
-    it without touching the listing. Today's rule is control.opteryx's for
-    reading them (`can_read_workspace`): anyone who can READ the workspace,
-    however narrowly - a reader of one collection sees the workspace's
-    fieldnotes. Answered by opteryx-access from the same implicit and issued
-    grants the engine enforces with, so `demo` is visible with no identity,
-    `public` to anyone signed in, and nothing else without a grant.
+    THE ONE PLACE that decides it. Per fieldnote, by what it reads: listed
+    only when the caller may READ every dataset in its `reads` (each relative
+    to `workspace`), decided by opteryx-access exactly as the dataset listing
+    decides each dataset - so a fieldnote over data published to `anonymous`
+    (`opteryx.benchmarks`, `opteryx.coverage`) is listed to everyone, signed in
+    or not, and one over anything else in the same workspace is listed to no
+    one without a grant on that.
+
+    Not per workspace, which is what this was: "anyone who can READ the
+    workspace, however narrowly" listed every `opteryx` fieldnote to every
+    account, because every token carries the published `opteryx.benchmarks`
+    reader grant - while a tokenless caller, whose workspace roles ignore
+    those grants, saw none of them, not even the public ones.
+
+    A fieldnote that records no `reads` (prose only, or saved before control
+    recorded them) has nothing to decide by, so it needs READ over the WHOLE
+    workspace: that never lets a narrow grant reach it, and `demo`'s stay
+    visible to everyone through the implicit `demo.*`.
     """
-    from opteryx_access import action_allowed_for_role
-    from opteryx_access import workspace_roles
+    from opteryx_access import can_perform_action
+    from opteryx_access import can_perform_workspace_action
+    from opteryx_access import implicit_grants
 
-    return any(
-        action_allowed_for_role(role, "READ")
-        for role in workspace_roles(workspace, identity, grants)
+    if reads:
+        return all(
+            can_perform_action(grants, f"{workspace}.{dataset}", "READ", identity=identity)
+            for dataset in reads
+        )
+    return can_perform_workspace_action(
+        list(grants) + list(implicit_grants(identity)), workspace, "READ"
     )
 
 
@@ -526,12 +544,15 @@ def _get_fieldnotes(
 
     Each entry: workspace, name, title, description, plus
       reads      the datasets its query cells read, fully qualified
-                 (`workspace.collection.table`) - its lineage. A fieldnote
-                 only reads its own workspace, so this names nothing the
-                 caller can't already see listed.
+                 (`workspace.collection.table`) - its lineage. A fieldnote is
+                 listed only if the caller may read all of them (see
+                 `_fieldnote_visible`), so this names nothing the caller
+                 can't already see listed.
       can_edit   may the caller open it in the designer and save
 
-    One subcollection read per visible workspace, not a collection-group query:
+    One subcollection read per workspace in `workspace_ids` (already only the
+    ones the caller's claim reaches, plus `public` or `demo`), not a
+    collection-group query:
     `items` is too generic a name to group on, and a per-workspace read needs
     no index. Only the listing fields are fetched - a stored definition can be
     256KB, and the tree needs none of it.
@@ -542,8 +563,6 @@ def _get_fieldnotes(
     """
     fieldnotes = []
     for workspace in sorted(workspace_ids):
-        if not _fieldnotes_visible(workspace, identity, grants):
-            continue
         items = (
             db.collection(workspace)
             .document(FIELDNOTES_DOC)
@@ -556,13 +575,16 @@ def _get_fieldnotes(
         can_edit = _fieldnotes_editable(workspace, identity, grants)
         for doc in docs:
             data = doc.to_dict() or {}
+            reads = list(data.get("reads") or [])
+            if not _fieldnote_visible(workspace, reads, identity, grants):
+                continue
             fieldnotes.append(
                 {
                     "workspace": workspace,
                     "name": doc.id,
                     "title": data.get("title") or doc.id,
                     "description": data.get("description") or "",
-                    "reads": [f"{workspace}.{dataset}" for dataset in data.get("reads") or []],
+                    "reads": [f"{workspace}.{dataset}" for dataset in reads],
                     "can_edit": can_edit,
                 }
             )

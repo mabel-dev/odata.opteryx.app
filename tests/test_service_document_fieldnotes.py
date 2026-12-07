@@ -4,10 +4,11 @@ Fieldnotes (formerly notebooks, mabel-dev/opteryx.app#573) are listed beside
 `value`, never in it: they hold no rows and sit beside a workspace's
 collections. Pinned here:
 
-  RULE    `_fieldnotes_visible` is the one decision: anyone who can READ the
-          workspace, however narrowly, as opteryx-access answers it.
-  READ    `_get_fieldnotes` never reads a workspace the caller cannot see,
-          fetches only the listing fields, and sorts its answer.
+  RULE    `_fieldnote_visible` is the one decision, per fieldnote: the caller
+          may READ every dataset it `reads`, as opteryx-access answers it;
+          one that records no reads needs READ over the whole workspace.
+  READ    `_get_fieldnotes` lists nothing the caller cannot see, fetches
+          only the listing fields, and sorts its answer.
   EXTRA   Each entry carries its lineage (`reads`, fully qualified), whether
           the caller may edit it (whole-workspace WRITE).
   SHAPE   Present for every caller, anonymous and empty included.
@@ -24,24 +25,54 @@ from app.routes.v4 import service_document as sd
 # ---------------------------------------------------------------------------
 
 
-def test_demo_is_visible_to_everyone_including_no_identity():
-    assert sd._fieldnotes_visible("demo", None, [])
-    assert sd._fieldnotes_visible("demo", "alice", [])
+# What every token carries, and what the tokenless claim is: the policies
+# published to `anonymous` (app.auth.anonymous).
+PUBLISHED = grants_from_policies(
+    [
+        {"pattern": "opteryx.benchmarks.*", "role": "reader"},
+        {"pattern": "opteryx.coverage.*", "role": "reader"},
+    ]
+)
 
 
-def test_public_needs_a_signed_in_identity():
-    assert not sd._fieldnotes_visible("public", None, [])
-    assert sd._fieldnotes_visible("public", "alice", [])
+def test_a_fieldnote_over_published_data_is_visible_to_everyone():
+    reads = ["benchmarks.summary", "coverage.native"]
+    assert sd._fieldnote_visible("opteryx", reads, None, PUBLISHED)
+    assert sd._fieldnote_visible("opteryx", reads, "alice", PUBLISHED)
 
 
-def test_a_workspace_needs_a_grant():
-    assert not sd._fieldnotes_visible("erp", "alice", [])
+def test_the_published_grant_does_not_reach_the_rest_of_the_workspace():
+    """The bug: a reader of `opteryx.benchmarks` was listed every `opteryx`
+    fieldnote, because visibility was decided per workspace."""
+    assert not sd._fieldnote_visible("opteryx", ["ops.findings"], "alice", PUBLISHED)
+    assert not sd._fieldnote_visible("opteryx", ["ops.findings"], None, PUBLISHED)
 
 
-def test_a_grant_on_one_collection_is_enough():
+def test_every_read_must_be_readable_not_just_one():
+    reads = ["benchmarks.summary", "ops.findings"]
+    assert not sd._fieldnote_visible("opteryx", reads, "alice", PUBLISHED)
+
+
+def test_a_grant_on_what_it_reads_is_enough():
     grants = grants_from_policies([{"pattern": "erp.sales.*", "role": "reader"}])
-    assert sd._fieldnotes_visible("erp", "alice", grants)
-    assert not sd._fieldnotes_visible("ledger", "alice", grants)
+    assert sd._fieldnote_visible("erp", ["sales.orders"], "alice", grants)
+    assert not sd._fieldnote_visible("erp", ["ledger.entries"], "alice", grants)
+    assert not sd._fieldnote_visible("ledger", ["sales.orders"], "alice", grants)
+
+
+def test_demo_and_public_follow_their_implicit_grants():
+    assert sd._fieldnote_visible("demo", ["security.epss"], None, [])
+    assert sd._fieldnote_visible("demo", ["security.epss"], "alice", [])
+    assert not sd._fieldnote_visible("public", ["demo.users"], None, [])
+    assert sd._fieldnote_visible("public", ["demo.users"], "alice", [])
+
+
+def test_no_reads_needs_the_whole_workspace():
+    assert sd._fieldnote_visible("demo", [], None, [])
+    assert not sd._fieldnote_visible("opteryx", [], "alice", PUBLISHED)
+    assert not sd._fieldnote_visible("opteryx", [], None, PUBLISHED)
+    whole = grants_from_policies([{"pattern": "opteryx.*", "role": "reader"}])
+    assert sd._fieldnote_visible("opteryx", [], "alice", whole)
 
 
 # ---------------------------------------------------------------------------
@@ -133,11 +164,27 @@ def test_lists_visible_fieldnotes_sorted_with_titles():
     ]
 
 
-def test_never_reads_a_workspace_the_caller_cannot_see():
+def test_lists_nothing_the_caller_cannot_see():
     db = _FakeFirestore({"erp/$fieldnotes/items": [_Doc("secret", {"title": "Secret"})]})
 
     assert sd._get_fieldnotes(db, {"erp", "public"}, "alice", []) == []
-    assert db.read == ["public/$fieldnotes/items"]
+
+
+def test_lists_only_the_published_fieldnotes_of_a_workspace():
+    db = _FakeFirestore(
+        {
+            "opteryx/$fieldnotes/items": [
+                _Doc("bench", {"reads": ["benchmarks.summary"]}),
+                _Doc("cover", {"reads": ["coverage.native", "coverage.native_files"]}),
+                _Doc("ops", {"reads": ["ops.findings"]}),
+                _Doc("notes", {}),
+            ]
+        }
+    )
+
+    for identity in (None, "alice"):
+        listed = sd._get_fieldnotes(db, {"opteryx"}, identity, PUBLISHED)
+        assert [n["name"] for n in listed] == ["bench", "cover"]
 
 
 def test_fetches_only_the_listing_fields_never_the_definition():
@@ -160,7 +207,7 @@ def test_reads_are_fully_qualified_and_missing_reads_are_none():
 
 
 def test_can_edit_needs_write_over_the_whole_workspace():
-    items = {"erp/$fieldnotes/items": [_Doc("q4", {})]}
+    items = {"erp/$fieldnotes/items": [_Doc("q4", {"reads": ["sales.orders"]})]}
     whole = grants_from_policies([{"pattern": "erp.*", "role": "writer"}])
     part = grants_from_policies([{"pattern": "erp.sales.*", "role": "writer"}])
     reader = grants_from_policies([{"pattern": "erp.*", "role": "reader"}])
