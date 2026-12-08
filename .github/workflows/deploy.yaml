@@ -85,6 +85,12 @@ jobs:
           test "$(uname -m)" = "x86_64"
           docker build --secret id=gar_token,env=GAR_TOKEN -t "$IMAGE:${GITHUB_SHA}" .
 
+      - name: CVE gate
+        # Before the push: an image carrying a blocked CVE never reaches the registry.
+        uses: mabel-dev/.github/actions/cve-gate@3269133324cee85967f61a2de6c4d87b3fe54d83
+        with:
+          image: ${{ env.IMAGE }}:${{ github.sha }}
+
       - name: Docker login to Artifact Registry
         # Log in with the federated access token explicitly: the gcloud credential helper does
         # not reliably pick up WIF tokens (same as jobs.opteryx and worker.opteryx).
