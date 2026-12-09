@@ -167,8 +167,12 @@ def test_near_miss_has_a_different_signature(session, sql, wrong):
 
 def _sql_rows(session, sql):
     rows = []
+    # Column by column, as the app reads morsels: CI has no pyarrow, so no to_arrow().
     for morsel in session.execute_to_morsels(sql):
-        rows.extend(morsel.to_arrow().to_pylist())
+        morsel.materialize()
+        names = [n.decode() if isinstance(n, bytes) else n for n in morsel.column_names]
+        columns = [morsel.column(n).to_pylist() for n in morsel.column_names]
+        rows.extend(dict(zip(names, values)) for values in zip(*columns))
     return rows
 
 
