@@ -44,6 +44,9 @@ CWE_LIST = {
     "list_share": 0.3,
     "list_element_avg_bytes": 6.0,
     "content_shares": {"cwe": 1.0, "url": 0.012345},
+    "list_element_count": 1300,
+    "list_element_distinct_count": 940,
+    "list_element_distinct_exact": False,
 }
 
 
@@ -56,6 +59,27 @@ def test_a_typed_list_column():
     assert t["ListShare"] == "0.3"
     assert t["ListElementAverageLength"] == "6"
     assert shares(content) == {"cwe": "1", "url": "0.012345"}
+    assert t["ListElementCount"] == "1300"
+    assert t["ListElementDistinctValueCountEstimate"] == "940"
+    assert "ListElementDistinctValueCount" not in t
+
+
+def test_an_exact_distinct_element_count_drops_estimate_from_the_term():
+    content = get_xml_for(
+        column_type="VARCHAR",
+        stats={**CWE_LIST, "list_element_distinct_count": 12, "list_element_distinct_exact": True},
+    )
+    t = terms(content)
+    assert t["ListElementDistinctValueCount"] == "12"
+    assert "ListElementDistinctValueCountEstimate" not in t
+
+
+def test_an_estimate_is_capped_at_the_element_count():
+    content = get_xml_for(
+        column_type="VARCHAR",
+        stats={**CWE_LIST, "list_element_count": 50, "list_element_distinct_count": 61},
+    )
+    assert terms(content)["ListElementDistinctValueCountEstimate"] == "50"
 
 
 def test_a_tab_list_is_named_not_sent_as_a_tab():

@@ -247,6 +247,10 @@ def _annotate_content_type(prop, meta: dict, ns_edm: str) -> None:
     * ListDelimiter / ListShare: "comma" or "tab" when enough values are lists
       on it; ListShare is always sent, 0 included.
     * ListElementAverageLength: mean bytes per list element.
+    * ListElementCount: elements over all values (a list value's elements, one
+      per other value), and ListElementDistinctValueCount[Estimate]: how many
+      of them are distinct, exactness in the term name as for
+      DistinctValueCount. The estimate is capped at ListElementCount.
     * ContentShares: every type any value matches, with its share.
     """
     list_share = _share(meta.get("list_share"))
@@ -266,6 +270,30 @@ def _annotate_content_type(prop, meta: dict, ns_edm: str) -> None:
     if delimiter:
         _add("Custom.Statistics.ListDelimiter", "String", delimiter)
     _add("Custom.Statistics.ListShare", "Decimal", list_share)
+
+    def _count(value) -> int | None:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
+    elements = _count(meta.get("list_element_count"))
+    distinct = _count(meta.get("list_element_distinct_count"))
+    if elements is not None:
+        ET.SubElement(
+            prop,
+            f"{{{ns_edm}}}Annotation",
+            attrib={"Term": "Custom.Statistics.ListElementCount", "Int": str(elements)},
+        )
+        if distinct is not None:
+            term = "ListElementDistinctValueCount"
+            if meta.get("list_element_distinct_exact") is not True:
+                term += "Estimate"
+                distinct = min(distinct, elements)
+            ET.SubElement(
+                prop,
+                f"{{{ns_edm}}}Annotation",
+                attrib={"Term": f"Custom.Statistics.{term}", "Int": str(distinct)},
+            )
 
     average = meta.get("list_element_avg_bytes")
     if isinstance(average, (int, float)) and not isinstance(average, bool) and average >= 0:
@@ -2626,6 +2654,9 @@ def dataset_metadata(
         values are lists on it, and the share that are; ListShare is always
         sent with a classification, 0 included.
       * Custom.Statistics.ListElementAverageLength: mean bytes per element.
+      * Custom.Statistics.ListElementCount and
+        ListElementDistinctValueCount[Estimate]: elements over all values (one
+        per non-list value) and how many are distinct.
       * Custom.Statistics.ContentShares: each type any value matches, as
         Records of Type and Share. All of these are left out when any data
         file has no content profile, so absence means "not profiled".
