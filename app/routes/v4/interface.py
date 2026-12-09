@@ -3146,11 +3146,27 @@ def dataset_metadata(
             # None when there is no snapshot to pin it to, in which case the
             # description is fetched but not cached.
             snapshot_id = getattr(snapshot, "snapshot_id", None)
+
+            # A `@{label}` that resolves to anything but the head describes THAT
+            # snapshot: its own columns (the schema it was written with, by its
+            # schema-id) and its own statistics. Answering with the current
+            # schema handed a tagged/previous version columns it never had, and
+            # a client that then read the version (Explore's profile query,
+            # VERSION AS OF <id>) asked for a column the engine could not find.
+            # The head keeps `current-schema-id`, which an ALTER can move ahead
+            # of the head snapshot's own schema-id.
+            metadata_obj = getattr(ds, "metadata", None)
+            pinned = (
+                label is not None
+                and snapshot_id is not None
+                and str(snapshot_id) != str(getattr(metadata_obj, "current_snapshot_id", None))
+            )
+            pinned_schema_id = getattr(snapshot, "schema_id", None) if pinned else None
             describe_key = (
                 (
                     table_name,
                     snapshot_id,
-                    getattr(getattr(ds, "metadata", None), "current_schema_id", None),
+                    pinned_schema_id or getattr(metadata_obj, "current_schema_id", None),
                 )
                 if snapshot_id is not None
                 else None
@@ -3166,7 +3182,11 @@ def dataset_metadata(
             # already cost.
             def _fetch_schema():
                 try:
-                    return ds.schema() if hasattr(ds, "schema") else None
+                    if not hasattr(ds, "schema"):
+                        return None
+                    if pinned_schema_id is not None:
+                        return ds.schema(str(pinned_schema_id))
+                    return ds.schema()
                 except Exception:
                     return None
 
@@ -3176,7 +3196,12 @@ def dataset_metadata(
                     if cached_description is not None:
                         return cached_description
                 try:
-                    description = ds.describe() if hasattr(ds, "describe") else None
+                    if not hasattr(ds, "describe"):
+                        description = None
+                    elif pinned:
+                        description = ds.describe(snapshot_id=snapshot_id)
+                    else:
+                        description = ds.describe()
                 except Exception:
                     return None
                 if describe_key is not None and description is not None:

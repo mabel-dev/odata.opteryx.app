@@ -226,3 +226,82 @@ def test_malformed_label_with_no_label_400s(catalog):
         _render("people@")
 
     assert exc_info.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# A version's own columns. A snapshot records the schema it was written with
+# (`schema_id`); `$metadata@{label}` for any snapshot but the head describes
+# that schema, not `current-schema-id`. Regression: `audit_log@pre_dedupe`
+# listed a column added after the tag, and a client reading the tagged
+# version (VERSION AS OF <id>) asked the engine for a column it did not have.
+# ---------------------------------------------------------------------------
+
+
+class OldSchema:
+    columns = [FakeField(1, "id", "BIGINT", nullable=False)]
+
+
+class VersionedMetadata(FakeMetadata):
+    current_snapshot_id = 1700000000000
+
+
+class VersionedSnapshot(FakeSnapshot):
+    def __init__(self, snapshot_id, schema_id):
+        super().__init__(snapshot_id)
+        self.schema_id = schema_id
+
+
+class VersionedDataset(FakeDataset):
+    """Schema 3 is the old one (id only); schema 7, current, added `name`."""
+
+    metadata = VersionedMetadata()
+
+    def __init__(self):
+        old = VersionedSnapshot(1600000000000, 3)
+        super().__init__(snapshots={1600000000000: old}, previous=old)
+        self.schema_calls = []
+        self.describe_calls = []
+
+    def schema(self, schema_id=None):
+        self.schema_calls.append(schema_id)
+        return OldSchema() if schema_id == "3" else FakeSchema()
+
+    def describe(self, snapshot_id=None):
+        self.describe_calls.append(snapshot_id)
+        return {}
+
+    def snapshot(self, snapshot_id=None):
+        if snapshot_id is None or snapshot_id == self._current_id:
+            return VersionedSnapshot(self._current_id, 7)
+        return self._snapshots.get(snapshot_id)
+
+
+@pytest.fixture
+def versioned(catalog, monkeypatch):
+    workspace = catalog(tag_map={"pre_name": 1600000000000})
+    ds = VersionedDataset()
+    monkeypatch.setattr(workspace, "load_dataset", lambda identifier: ds)
+    return ds
+
+
+def _column_names(content):
+    root = ET.fromstring(content)
+    return [p.get("Name") for p in root.iter(f"{{{EDM}}}Property")]
+
+
+@pytest.mark.parametrize("label", ["previous", "pre_name", "1600000000000"])
+def test_older_version_describes_its_own_schema(versioned, label):
+    content = _render(f"people@{label}")
+
+    assert _column_names(content) == ["id"]
+    assert versioned.schema_calls == ["3"]
+    assert versioned.describe_calls == [1600000000000]
+
+
+@pytest.mark.parametrize("dataset", ["people", "people@current", "people@1700000000000"])
+def test_head_keeps_the_current_schema(versioned, dataset):
+    content = _render(dataset)
+
+    assert _column_names(content) == ["id", "name"]
+    assert versioned.schema_calls == [None]
+    assert versioned.describe_calls == [None]
