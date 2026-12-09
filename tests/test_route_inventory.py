@@ -36,6 +36,9 @@ FROZEN_ROUTES = [
     ("HEAD", "/docs/oauth2-redirect"),
     ("HEAD", "/openapi.json"),
     ("HEAD", "/redoc"),
+    # Asked for by the owner on 2026-12-08 (web.opteryx ODATA-SHARE-DESIGN.md):
+    # Studio's "Connect a tool (OData)" turns the editor's SQL into a feed URL.
+    ("POST", "/api/v4/$translate"),
 ]
 
 

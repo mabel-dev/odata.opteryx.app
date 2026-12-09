@@ -58,6 +58,8 @@ from fastapi import HTTPException
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
+from pydantic import BaseModel
+from pydantic import Field
 
 # Some opteryx releases may not export OpteryxConnector (e.g. in lightweight installs).
 # Provide a minimal stand-in so imports (and docs generation) still work.
@@ -1742,6 +1744,72 @@ def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Error executing OData query for {table_name}: {e}")
         raise
+
+
+class TranslateRequest(BaseModel):
+    sql: str = Field(..., description="One SELECT statement.", max_length=20000)
+
+
+def _feed_path(entity: str, params: Dict[str, str]) -> str:
+    """The row route's path and query string for `entity` and its OData options.
+
+    `$`, `,`, `'`, `(`, `)` and `/` stay readable: they are legal in a query
+    component (RFC 3986 §3.4) and the point is a URL people can read and edit.
+    """
+    from urllib.parse import quote
+
+    segments = "/".join(quote(part, safe="") for part in entity.split("/"))
+    readable = "$,'()/:"
+    query = "&".join(
+        f"{quote(key, safe='$')}={quote(value, safe=readable)}" for key, value in params.items()
+    )
+    return f"/api/v4/{segments}" + (f"?{query}" if query else "")
+
+
+@router.post(
+    "/$translate",
+    summary="Translate SQL into an OData query",
+    description=(
+        "Given one SELECT, returns the dataset and OData query options (`$filter`, `$select`, "
+        "`$orderby`, `$top`, `$skip`, `$apply`, `$compute`) that return exactly the same rows "
+        "-- or, when there are none, a `code` and a one-sentence `reason`. The SQL is parsed and "
+        "bound as the caller, never run; the translation is then rebuilt as the row route would "
+        "and both plans are compared, so `ok: true` means the same query, not a similar one. A "
+        "query that does not translate can still be read over OData by saving it as a view "
+        "(`fallback: \"view\"`)."
+    ),
+    responses={
+        200: {"description": "`{ok: true, entity, params, path}` or `{ok: false, code, reason, fallback}`"},
+        401: {"description": "Missing or invalid authentication; this route has no anonymous use"},
+        422: {"description": "The body is not `{\"sql\": \"...\"}`"},
+    },
+)
+def translate_sql(request: Request, body: TranslateRequest) -> Dict[str, Any]:
+    """SQL in, the equivalent OData URL (or the reason there is none) out."""
+    from app.auth.permissions import entitlements_from_claims
+    from app.auth.permissions import get_access_policies_from_claims
+    from app.auth.permissions import visibility_filters_for_caller
+    from app.odata.sql_translate import translate
+
+    claims = getattr(request.state, "claims", None) or {}
+    identity = claims.get("identity")
+    if identity is None:
+        raise HTTPException(status_code=401, detail="Sign in to translate a query")
+
+    # Bound as the caller, exactly as the row route runs: a relation they can't
+    # read is the engine's own permission refusal, so this route says nothing
+    # about objects beyond what the caller could already query.
+    session = opteryx.session(
+        user=identity,
+        access_policies=get_access_policies_from_claims(claims) or [],
+        entitlements=sorted(entitlements_from_claims(claims)),
+        billing_account=claims.get("billing_account"),
+    )
+    result = translate(body.sql, session, visibility_filters=visibility_filters_for_caller(claims))
+    answer = result.as_dict()
+    if result.ok:
+        answer["path"] = _feed_path(result.entity, result.params)
+    return answer
 
 
 @router.get(

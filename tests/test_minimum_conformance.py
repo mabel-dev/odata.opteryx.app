@@ -293,13 +293,22 @@ class TestItem10UpdateSemantics:
     """This service is read-only: there is nothing to violate. Confirmed by
     inventorying every route method actually registered."""
 
+    # Routes that take a POST body but change nothing: they read the catalog and
+    # answer. Each one is named here so a new non-GET route has to be argued for.
+    #   /api/v4/$translate -- SQL in, the equivalent OData URL out; binds, never runs.
+    READ_ONLY_POSTS = {"/api/v4/$translate"}
+
     def test_only_get_routes_exist(self):
         from app.routes.v4 import interface, metadata as md, service_document as svc_doc
 
         methods = set()
         for router in (interface.router, md.router, svc_doc.router):
             for route in router.routes:
-                methods |= set(getattr(route, "methods", ()) or ())
+                route_methods = set(getattr(route, "methods", ()) or ())
+                if getattr(route, "path", None) in self.READ_ONLY_POSTS:
+                    assert route_methods == {"POST"}
+                    continue
+                methods |= route_methods
         assert methods <= {"GET", "HEAD"}
 
 

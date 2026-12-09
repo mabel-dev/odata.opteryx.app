@@ -163,6 +163,7 @@ This returns an XML document describing EntityTypes, properties, and their data 
 | `/api/v4/$metadata` | GET | EDMX metadata document with schemas |
 | `/api/v4/{workspace}/{collection}/{dataset}` | GET | Query data from a specific dataset |
 | `/api/v4/{workspace}/{collection}/{dataset}/$metadata` | GET | Schema for a specific dataset |
+| `/api/v4/$translate` | POST | SQL in, the equivalent OData URL out (or why there is none) — see [From SQL](#from-sql-apiv4translate) |
 
 `{dataset}` may carry a `@{label}` version selector (`dataset@current`,
 `dataset@previous`, `dataset@{tag}`, `dataset@{snapshot_id}`) on either
@@ -499,6 +500,29 @@ Permissions are extracted from your JWT token and passed to the Opteryx query en
 2. Server: `odata.opteryx.app`
 3. Path: `/api/v4`
 4. Authentication: Username and Password
+
+### From SQL (`/api/v4/$translate`)
+
+Studio's editor ⋮ → **Open in Excel / Power BI** sends the editor's SQL here
+and gets back the feed that returns the same rows:
+
+```
+POST /api/v4/$translate          {"sql": "SELECT name FROM public.astronomy.planets WHERE mass > 1"}
+200 {"ok": true, "entity": "public/astronomy/planets",
+     "params": {"$filter": "mass gt 1", "$select": "name"},
+     "path": "/api/v4/public/astronomy/planets?$filter=mass%20gt%201&$select=name"}
+200 {"ok": false, "code": "join", "reason": "This query joins datasets; an OData feed reads one.", "fallback": "view"}
+```
+
+The SQL is bound as the caller, never run. The emitted options are rebuilt
+into the plan this service would run, and the two bound plans are compared
+(`app/odata/sql_translate.py` `plan_signature`), so `ok: true` means the same
+query, not a similar one. A single-table SELECT with a WHERE, columns or
+named computed columns, a GROUP BY with named SUM/AVG/MIN/MAX/COUNT(*), a
+HAVING, a DISTINCT, an ORDER BY and a LIMIT/OFFSET translates. Anything else
+is refused with a `code`; such a query can still be read over OData by saving
+it as a view. Signed-in callers only. The design is in web.opteryx
+`ODATA-SHARE-DESIGN.md`.
 
 ## Error Responses
 
