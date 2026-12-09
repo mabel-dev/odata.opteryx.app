@@ -2434,8 +2434,8 @@ def count_dataset(
     description=(
         "Returns OData $metadata (EDMX) for a single dataset, including column types and "
         "nullability, plus custom annotations carrying column statistics "
-        "(Custom.Statistics.Min/Max, Min/MaxPrefix for text columns, DistinctValueCount, "
-        "NullCount, Distribution, and CIDR for "
+        "(Custom.Statistics.Min/Max, Min/MaxPrefix and Min/MaxLength for text columns, "
+        "DistinctValueCount, NullCount, Distribution, and CIDR for "
         "IPv4 columns), the source type name (Custom.OriginalType, Custom.SourceType), the "
         "caller's access (Custom.Role, Custom.Policy), dataset and column descriptions "
         "(Custom.Description, Custom.LLMDescribed), latest-snapshot metadata "
@@ -2483,6 +2483,7 @@ def count_dataset(
             "| Annotation | What it carries |",
             "| --- | --- |",
             "| `Custom.Statistics.*` | Per-column `Min`/`Max` (`MinPrefix`/`MaxPrefix` for text), "
+            "`MinLength`/`MaxLength` (text and binary, in bytes), "
             "`DistinctValueCount`, `NullCount`, `Distribution`, and `CIDR` for IPv4 columns |",
             "| `Custom.OriginalType`, `Custom.SourceType` | The column's type in its source |",
             "| `Custom.Role`, `Custom.Policy` | Your access to the dataset |",
@@ -2540,6 +2541,9 @@ def dataset_metadata(
         column's bounds. Text has no Min/Max because its manifest bound is an
         ordinal key over the value's first bytes, which recovers a prefix and not
         the value -- and a prefix is not an upper bound.
+      * Custom.Statistics.MinLength/MaxLength: the shortest and longest value
+        of a text or binary column, in BYTES of the stored encoding (UTF-8),
+        not characters. Left out when any data file lacks the figure.
       * Custom.Statistics.DistinctValueCount: cardinality (exact or estimated)
       * Custom.Statistics.Distribution: histogram of value distribution
       * Custom.OriginalType: source database type (for mapped types like DECIMAL→Edm.Double)
@@ -3463,6 +3467,24 @@ def dataset_metadata(
                 f"{{{NS_EDM}}}Annotation",
                 attrib={"Term": "Custom.Statistics.NullCount", "Int": str(meta["null_count"])},
             )
+
+        # The shortest and longest value of a text or binary column, in BYTES
+        # of its stored encoding (UTF-8), not characters -- so never fewer
+        # than the characters, and a safe bound for sizing a display. The
+        # catalog leaves them out when any file holding a value has no length
+        # for it; absent here then, never 0, which would claim every value is
+        # empty.
+        for term, key in (
+            ("Custom.Statistics.MinLength", "min_length"),
+            ("Custom.Statistics.MaxLength", "max_length"),
+        ):
+            length = meta.get(key)
+            if isinstance(length, int) and not isinstance(length, bool) and length >= 0:
+                ET.SubElement(
+                    prop,
+                    f"{{{NS_EDM}}}Annotation",
+                    attrib={"Term": term, "Int": str(length)},
+                )
 
         if "distribution" in meta and meta["distribution"] and any(meta["distribution"]):
             # Distribution as a Collection of Int values
