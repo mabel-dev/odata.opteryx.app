@@ -80,8 +80,20 @@ def _kind(obj) -> str:
     return type(obj).__name__
 
 
+def _is_view_boundary(step) -> bool:
+    """A view, spliced in by the relation resolver: a Subquery step that keeps the
+    view's catalog name. A derived table (`FROM (SELECT ...) AS s`) has no relation."""
+    return _kind(step) == "SubqueryStep" and bool(getattr(step, "relation", None))
+
+
 def _linear_steps(plan) -> List[Any]:
-    """The plan's steps from Scan to Exit, or Untranslatable if it isn't one chain."""
+    """The plan's steps from Scan to Exit, or Untranslatable if it isn't one chain.
+
+    A view is one relation here, as it is one entity set on the feed: the engine has
+    already expanded its body into the plan, so everything feeding a view boundary
+    is dropped and the boundary itself stands in for the Scan. The OData side reads
+    the view by name and expands the same body, so the two still compare like for like.
+    """
     nodes = dict(plan.nodes(data=True))
     edges = list(plan.edges())
     children: Dict[Any, List[Any]] = {}
@@ -89,6 +101,21 @@ def _linear_steps(plan) -> List[Any]:
     for source, target, *_ in edges:
         children.setdefault(source, []).append(target)
         parents.setdefault(target, []).append(source)
+
+    body: set = set()
+    for nid, step in nodes.items():
+        if not _is_view_boundary(step):
+            continue
+        stack = list(parents.get(nid, []))
+        while stack:
+            upstream = stack.pop()
+            if upstream not in body:
+                body.add(upstream)
+                stack.extend(parents.get(upstream, []))
+    if body:
+        nodes = {nid: step for nid, step in nodes.items() if nid not in body}
+        children = {nid: [c for c in kids if c not in body] for nid, kids in children.items() if nid not in body}
+        parents = {nid: [p for p in ps if p not in body] for nid, ps in parents.items() if nid not in body}
     roots = [n for n in nodes if not parents.get(n)]
     if len(roots) != 1:
         raise Untranslatable("multiple_sources", "This query reads more than one relation; an OData feed reads one.")
@@ -289,7 +316,7 @@ def plan_signature(plan) -> Tuple:
 
     for step in steps:
         kind = _kind(step)
-        if kind == "ScanStep":
+        if kind == "ScanStep" or _is_view_boundary(step):
             relation = _scan_relation(step)
         elif kind == "FilterStep":
             conj = frozenset(canon.expr(x) for x in _flatten(step.condition, "And"))
@@ -540,7 +567,7 @@ def emit_params(plan) -> Tuple[str, Dict[str, str]]:
 
     for step in steps:
         kind = _kind(step)
-        if kind == "ScanStep":
+        if kind == "ScanStep" or _is_view_boundary(step):
             relation = _scan_relation(step)
         elif kind == "FilterStep":
             text = emitter.expr(step.condition)
@@ -798,6 +825,12 @@ def translate(sql: str, session, visibility_filters=None, allow_virtual: bool = 
     statement = statements[0]
     if not (isinstance(statement, dict) and list(statement.keys()) == ["Query"]):
         return Translation(ok=False, code="not_a_query", reason="Only a SELECT can be an OData feed.")
+    # A CTE is spliced into the plan exactly as a view is, under its own name; refusing
+    # WITH here is what lets the plan walk read every named boundary as a catalog view.
+    if statement["Query"].get("with"):
+        return Translation(
+            ok=False, code="subquery", reason="This query uses a WITH clause; an OData feed is one read of one dataset."
+        )
 
     try:
         sql_plan = bind_sql(sql, session, visibility_filters)

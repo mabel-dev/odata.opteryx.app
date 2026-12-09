@@ -176,9 +176,9 @@ def _sql_rows(session, sql):
     return rows
 
 
-def _odata_rows(params):
+def _odata_rows(params, table=TABLE):
     result = execute_odata_query(
-        table_name=TABLE,
+        table_name=table,
         filter_expr=params.get("$filter"),
         select_cols=params.get("$select"),
         orderby_expr=params.get("$orderby"),
@@ -285,3 +285,73 @@ def test_route_needs_a_signed_in_caller():
 def test_route_needs_sql():
     response = _client({"identity": "test-user"}).post("/api/v4/$translate", json={})
     assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------------------
+# Views: one relation, as they are one entity set on the feed
+# --------------------------------------------------------------------------------------
+
+VIEW = "testing.views.moons"
+# A body the translator would refuse on its own: a join.
+VIEW_BODY = (
+    "SELECT p.name AS planet, p.mass AS mass, q.name AS moon "
+    "FROM $planets AS p INNER JOIN $planets AS q ON p.id = q.id"
+)
+
+
+@pytest.fixture
+def stand_in_view(monkeypatch):
+    """Make VIEW a catalog view over VIEW_BODY, as the catalog would."""
+    import opteryx.managers.views as views
+
+    real = views.resolve_relation
+
+    def resolve(relation, telemetry, catalog_cache=None, memo=None, *, plan_context):
+        if relation == VIEW:
+            return "view", views._view_as_plan(VIEW_BODY, plan_context=plan_context)
+        return real(relation, telemetry, catalog_cache, memo, plan_context=plan_context)
+
+    monkeypatch.setattr(views, "resolve_relation", resolve)
+
+
+VIEW_TRANSLATES = [
+    (f"SELECT * FROM {VIEW}", {}),
+    (f"SELECT planet, moon FROM {VIEW} WHERE mass > 100 ORDER BY moon LIMIT 4",
+     {"$filter": "mass gt 100", "$select": "planet,moon", "$orderby": "moon asc", "$top": "4"}),
+    (f"SELECT planet, COUNT(*) AS c FROM {VIEW} GROUP BY planet",
+     {"$apply": "groupby((planet), aggregate($count as c))"}),
+]
+
+
+@pytest.mark.parametrize("sql,expected", VIEW_TRANSLATES)
+def test_view_translates_to_its_own_feed(session, stand_in_view, sql, expected):
+    result = translate(sql, session, allow_virtual=True)
+    assert result.ok, (result.code, result.reason)
+    assert result.table == VIEW
+    assert result.params == expected
+
+
+def test_view_near_miss_has_a_different_signature(session, stand_in_view):
+    sql = f"SELECT planet FROM {VIEW} WHERE mass > 100"
+    expected = plan_signature(bind_sql(sql, session))
+    assert plan_signature(bind_odata(VIEW, {"$filter": "mass gt 10", "$select": "planet"}, session)) != expected
+
+
+def test_view_inside_a_join_is_still_refused(session, stand_in_view):
+    result = translate(f"SELECT v.moon FROM {VIEW} AS v JOIN $planets AS p ON v.planet = p.name", session, allow_virtual=True)
+    assert not result.ok
+
+
+def test_cte_is_not_read_as_a_view(session):
+    result = translate("WITH x AS (SELECT * FROM $planets) SELECT * FROM x", session, allow_virtual=True)
+    assert (result.ok, result.code) == (False, "subquery")
+
+
+@pytest.mark.parametrize("sql,expected", VIEW_TRANSLATES)
+def test_view_same_rows(session, stand_in_view, sql, expected):
+    result = translate(sql, session, allow_virtual=True)
+    assert result.ok
+    ordered = "$orderby" in result.params
+    sql_rows = _sql_rows(opteryx.session(), sql)
+    assert sql_rows
+    assert _normalise(_odata_rows(result.params, VIEW), ordered) == _normalise(sql_rows, ordered)
