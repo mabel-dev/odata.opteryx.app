@@ -956,6 +956,10 @@ def get_edmx_metadata(request: Request) -> Any:
       embedder. The index's own hidden VECTOR column is not declared.
     - Per-dataset column statistics available at /{ws}/{coll}/{ds}/$metadata
 
+    Hidden names: a collection or dataset whose name starts with `_` is left out
+    unless the request carries `include_hidden=true` (app.odata.hidden), exactly
+    as the service document leaves it out.
+
     Access control: Filtered by authenticated user's permissions. Personal/public
     workspaces handled automatically. Returns 504 if catalog service unavailable.
 
@@ -979,7 +983,10 @@ def get_edmx_metadata(request: Request) -> Any:
     # Nothing about the document depends on anything read below, so a cached
     # rendering can be served before a single catalog round trip is made.
     if_none_match = request.headers.get("if-none-match")
-    cache_key = ("service", _caller_fingerprint(claims))
+    from app.odata.hidden import drop_hidden
+    from app.odata.hidden import include_hidden
+
+    cache_key = ("service", _caller_fingerprint(claims), include_hidden(request))
     cached = metadata_cache_get(cache_key)
     if cached is not None:
         cached_etag, cached_xml, cached_headers = cached
@@ -1114,7 +1121,7 @@ def get_edmx_metadata(request: Request) -> Any:
 
     # One entry per distinct resource, in a fixed order, so the bytes below --
     # and therefore the ETag -- are a function of the content alone.
-    filtered_datasets = _ordered_datasets(filtered_datasets)
+    filtered_datasets = _ordered_datasets(drop_hidden(filtered_datasets, request))
 
     # Everything the document still needs from Firestore, in one batched read.
     facts_by_resource = _facts_for(db, filtered_datasets)

@@ -842,6 +842,10 @@ def get_service_document(
           visible dataset that needs it (not one read per dataset)
         * orderDirection: "asc" or "desc" when ordered is true, else null
 
+    Hidden names: a collection or dataset whose name starts with `_` is left out
+    unless the request carries `include_hidden=true` (app.odata.hidden). It is
+    still readable by name.
+
     Access control:
     - Personal workspace (personal.{identity}): owned datasets accessible only to owner
     - Public workspace: read-only access for all authenticated users
@@ -1051,6 +1055,12 @@ def get_service_document(
     # visible dataset whose sort order is index/field-id based. Only runs against
     # the already-filtered, visible set -- no wasted reads for datasets the caller
     # can't see.
+    # Names starting with `_` are left out of the listing unless asked for
+    # (`include_hidden=true`); see app.odata.hidden. Still readable by name.
+    from app.odata.hidden import drop_hidden
+
+    filtered_datasets = drop_hidden(filtered_datasets, request)
+
     _resolve_pending_sort_orders(db, filtered_datasets)
 
     entity_sets = []
