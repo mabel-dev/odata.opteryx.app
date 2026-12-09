@@ -221,6 +221,79 @@ def _search_column(workstream: str, collection: str, dataset: str) -> str:
     return column
 
 
+# The catalog's list delimiters, named: an XML attribute normalises a literal
+# tab to a space, so the delimiter travels as a word.
+_LIST_DELIMITER_NAMES = {",": "comma", "\t": "tab"}
+
+
+def _share(value) -> str | None:
+    """A 0..1 share as an Edm.Decimal string, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 <= value <= 1:
+        return None
+    return f"{float(value):.6f}".rstrip("0").rstrip(".") or "0"
+
+
+def _annotate_content_type(prop, meta: dict, ns_edm: str) -> None:
+    """What a text column holds, from the catalog's content profiles.
+
+    Emitted only when the catalog classified the column (`list_share` present
+    - it always is when a classification exists), so absence means "not
+    profiled", never "plain text":
+
+    * ContentType / ContentTypeShare: the type most values match (every
+      element, for a list), when at least the catalog's threshold do.
+    * ListDelimiter / ListShare: "comma" or "tab" when enough values are lists
+      on it; ListShare is always sent, 0 included.
+    * ListElementAverageLength: mean bytes per list element.
+    * ContentShares: every type any value matches, with its share.
+    """
+    list_share = _share(meta.get("list_share"))
+    if list_share is None:
+        return
+
+    def _add(term: str, kind: str, value: str) -> None:
+        ET.SubElement(prop, f"{{{ns_edm}}}Annotation", attrib={"Term": term, kind: value})
+
+    content_type = meta.get("content_type")
+    type_share = _share(meta.get("content_type_share"))
+    if isinstance(content_type, str) and content_type and type_share is not None:
+        _add("Custom.Statistics.ContentType", "String", content_type)
+        _add("Custom.Statistics.ContentTypeShare", "Decimal", type_share)
+
+    delimiter = _LIST_DELIMITER_NAMES.get(meta.get("list_delimiter"))
+    if delimiter:
+        _add("Custom.Statistics.ListDelimiter", "String", delimiter)
+    _add("Custom.Statistics.ListShare", "Decimal", list_share)
+
+    average = meta.get("list_element_avg_bytes")
+    if isinstance(average, (int, float)) and not isinstance(average, bool) and average >= 0:
+        _add("Custom.Statistics.ListElementAverageLength", "Decimal", f"{float(average):g}")
+
+    shares = meta.get("content_shares")
+    if isinstance(shares, dict):
+        rows = [(name, _share(value)) for name, value in shares.items() if isinstance(name, str)]
+        rows = [(name, value) for name, value in rows if value is not None]
+        if rows:
+            annotation = ET.SubElement(
+                prop, f"{{{ns_edm}}}Annotation", attrib={"Term": "Custom.Statistics.ContentShares"}
+            )
+            collection = ET.SubElement(annotation, f"{{{ns_edm}}}Collection")
+            for name, value in rows:
+                record = ET.SubElement(collection, f"{{{ns_edm}}}Record")
+                ET.SubElement(
+                    record,
+                    f"{{{ns_edm}}}PropertyValue",
+                    attrib={"Property": "Type", "String": name},
+                )
+                ET.SubElement(
+                    record,
+                    f"{{{ns_edm}}}PropertyValue",
+                    attrib={"Property": "Share", "Decimal": value},
+                )
+
+
 def _merge_column_statistics(col_metadata: dict, description) -> None:
     """Fold a `describe()` result into the per-column metadata the renderer reads.
 
@@ -2435,6 +2508,7 @@ def count_dataset(
         "Returns OData $metadata (EDMX) for a single dataset, including column types and "
         "nullability, plus custom annotations carrying column statistics "
         "(Custom.Statistics.Min/Max, Min/MaxPrefix and Min/MaxLength for text columns, "
+        "ContentType/ListDelimiter and their shares for text columns, "
         "DistinctValueCount, NullCount, Distribution, and CIDR for "
         "IPv4 columns), the source type name (Custom.OriginalType, Custom.SourceType), the "
         "caller's access (Custom.Role, Custom.Policy), dataset and column descriptions "
@@ -2484,6 +2558,7 @@ def count_dataset(
             "| --- | --- |",
             "| `Custom.Statistics.*` | Per-column `Min`/`Max` (`MinPrefix`/`MaxPrefix` for text), "
             "`MinLength`/`MaxLength` (text and binary, in bytes), "
+            "`ContentType`, `ListDelimiter` and their shares (text), "
             "`DistinctValueCount`, `NullCount`, `Distribution`, and `CIDR` for IPv4 columns |",
             "| `Custom.OriginalType`, `Custom.SourceType` | The column's type in its source |",
             "| `Custom.Role`, `Custom.Policy` | Your access to the dataset |",
@@ -2544,6 +2619,16 @@ def dataset_metadata(
       * Custom.Statistics.MinLength/MaxLength: the shortest and longest value
         of a text or binary column, in BYTES of the stored encoding (UTF-8),
         not characters. Left out when any data file lacks the figure.
+      * Custom.Statistics.ContentType/ContentTypeShare: what a text column
+        holds (cve, ghsa, cwe, uuid, mac, ipv4, ipv6, email, url, semver,
+        json) when enough values match it -- every element, for a list.
+      * Custom.Statistics.ListDelimiter/ListShare: "comma" or "tab" when enough
+        values are lists on it, and the share that are; ListShare is always
+        sent with a classification, 0 included.
+      * Custom.Statistics.ListElementAverageLength: mean bytes per element.
+      * Custom.Statistics.ContentShares: each type any value matches, as
+        Records of Type and Share. All of these are left out when any data
+        file has no content profile, so absence means "not profiled".
       * Custom.Statistics.DistinctValueCount: cardinality (exact or estimated)
       * Custom.Statistics.Distribution: histogram of value distribution
       * Custom.OriginalType: source database type (for mapped types like DECIMAL→Edm.Double)
@@ -3485,6 +3570,8 @@ def dataset_metadata(
                     f"{{{NS_EDM}}}Annotation",
                     attrib={"Term": term, "Int": str(length)},
                 )
+
+        _annotate_content_type(prop, meta, NS_EDM)
 
         if "distribution" in meta and meta["distribution"] and any(meta["distribution"]):
             # Distribution as a Collection of Int values
