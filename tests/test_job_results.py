@@ -704,3 +704,18 @@ def test_a_row_number_column_name_the_engine_could_not_parse_is_ignored():
     assert _result_order({"row_number_column": "rn"}, "g desc, rn", None, None) == (
         "g desc, rn", frozenset({"rn"})
     )
+
+
+def test_pages_can_be_read_by_row_number(ordered):
+    """Studio's infinite scroll asks for the rows after the ones it has by row
+    number rather than $skip: files whose row numbers all fall below the cut
+    are skipped on their manifest statistics, where $skip reads and sorts
+    everything before the page."""
+    rows = _jsonl(
+        _client().get(
+            f"/api/v4/job/{JOB}",
+            params={"$format": "jsonl", "$top": "1000", "$filter": f"{ROW_NUMBERS} ge 140000"},
+        )
+    )
+    assert [r["g"] for r in rows] == _ORDERED_ROWS[140000:141000]
+    assert ROW_NUMBERS not in rows[0]
