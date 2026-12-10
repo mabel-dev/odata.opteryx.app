@@ -1078,8 +1078,28 @@ def _dataset_freshness(read_telemetry, table_name: str) -> tuple[int | None, Any
     return committed_at, snapshot_id
 
 
+def _without_hidden(morsels, hidden_columns: frozenset):
+    """`morsels` with `hidden_columns` left out of each.
+
+    For columns a relation keeps for the reader's own use and a caller never
+    sees, such as the row numbers a job's results are ordered by (see
+    app/routes/v4/jobs.py). A morsel with none of them passes through as it is.
+    """
+    for morsel in morsels:
+        if hidden_columns:
+            names = list(morsel.column_names)
+            keep = [
+                n for n in names
+                if (n.decode("utf-8") if isinstance(n, bytes) else n) not in hidden_columns
+            ]
+            if keep and len(keep) != len(names):
+                morsel = morsel.select(keep)
+        yield morsel
+
+
 def _materialize_logical_plan_result(
-    session, logical_plan, visibility_filters=None, read_telemetry=None
+    session, logical_plan, visibility_filters=None, read_telemetry=None,
+    hidden_columns: frozenset = frozenset(),
 ) -> _MaterializedResult:
     """Execute a logical plan on a session and materialize the result as a table-alike.
 
@@ -1104,7 +1124,7 @@ def _materialize_logical_plan_result(
     column_names = None
     columns = {}
     num_rows = 0
-    for morsel in results_generator:
+    for morsel in _without_hidden(results_generator, hidden_columns):
         # Morsels straight off the logical-plan executor are Cxx-backed; materialize()
         # is the sanctioned point where they become PyObject-backed for callers outside
         # the engine (mirrors what Session.execute_to_morsels does for its SQL-text path).
@@ -1228,6 +1248,7 @@ def _execute_and_serialize_rows(
     visibility_filters=None,
     read_telemetry=None,
     output: str = "json",
+    hidden_columns: frozenset = frozenset(),
 ):
     """Execute a logical plan and serialize its rows straight from Draken
     Morsels to JSON bytes via rugo's native ``write_jsonl``, skipping Python
@@ -1252,10 +1273,13 @@ def _execute_and_serialize_rows(
     `output` picks the rendering of the same rows: "json" (the array above),
     "jsonl" (one object per line, every line `\n`-terminated) or "parquet" (a
     Parquet file, typed as the engine typed the columns).
+
+    `hidden_columns` are left out of every rendering (see `_without_hidden`).
     """
     if output == "parquet":
         return _execute_to_parquet(
-            session, logical_plan, top, fetch_top, visibility_filters, read_telemetry
+            session, logical_plan, top, fetch_top, visibility_filters, read_telemetry,
+            hidden_columns,
         )
     from opteryx.constants import ResultType
     from rugo.jsonl import write_jsonl
@@ -1273,7 +1297,7 @@ def _execute_and_serialize_rows(
     col_names = []
     jsonl_parts = []
     total_rows = 0
-    for morsel in results_generator:
+    for morsel in _without_hidden(results_generator, hidden_columns):
         # No morsel.materialize() here: write_jsonl reads the Cxx-backed buffers
         # directly and produces byte-identical output, so materializing first
         # would only buy a full PyObject-backed copy of every result set.
@@ -1310,7 +1334,10 @@ def _execute_and_serialize_rows(
     return value_bytes, num_rows, col_names, has_more_rows
 
 
-def _execute_to_parquet(session, logical_plan, top, fetch_top, visibility_filters, read_telemetry):
+def _execute_to_parquet(
+    session, logical_plan, top, fetch_top, visibility_filters, read_telemetry,
+    hidden_columns: frozenset = frozenset(),
+):
     """`_execute_and_serialize_rows` for `output="parquet"`: the rows as one Parquet file.
 
     Written from the result morsels, so columns keep the engine's types rather
@@ -1330,7 +1357,7 @@ def _execute_to_parquet(session, logical_plan, top, fetch_top, visibility_filter
 
     morsels = []
     total_rows = 0
-    for morsel in results_generator:
+    for morsel in _without_hidden(results_generator, hidden_columns):
         # Keep one empty morsel: it is the result's schema when no rows come back.
         if morsel.num_rows or not morsels:
             morsels.append(morsel)
@@ -1528,6 +1555,7 @@ def execute_odata_query(
     search=None,
     match_threshold: Optional[float] = None,
     output: str = "json",
+    hidden_columns: frozenset = frozenset(),
 ) -> dict:
     """Execute an OData query and return results.
 
@@ -1555,6 +1583,7 @@ def execute_odata_query(
             for the engine's default
         output: "json", "jsonl" or "parquet" -- how `value_bytes` renders the
             rows (see _execute_and_serialize_rows)
+        hidden_columns: columns left out of the response (see _without_hidden)
 
     Returns:
         dict with keys:
@@ -1702,7 +1731,7 @@ def execute_odata_query(
                 # order the caller wrote them -- that is what Exit is given (see
                 # ODataLogicalPlanBuilder._add_exit_node). So the answer is already
                 # in hand and needs no query at all.
-                col_names = explicit_select
+                col_names = [c for c in explicit_select if c not in hidden_columns]
             else:
                 # Otherwise the columns depend on the data (or on $apply's output,
                 # which the catalog cannot describe), so ask for a single row purely
@@ -1726,6 +1755,7 @@ def execute_odata_query(
                         schema_plan,
                         visibility_filters=visibility_filters,
                         read_telemetry=read_telemetry,
+                        hidden_columns=hidden_columns,
                     )
                     col_names = schema_table.column_names or []
                 except Exception as exc:
@@ -1749,6 +1779,7 @@ def execute_odata_query(
                     visibility_filters=visibility_filters,
                     read_telemetry=read_telemetry,
                     output=output,
+                    hidden_columns=hidden_columns,
                 )
             except Exception as exc:
                 logger.error(
@@ -2287,6 +2318,7 @@ def _serve_rows(
     search: Optional[str],
     match_threshold: Optional[str],
     version_kwargs: dict,
+    hidden_columns: frozenset = frozenset(),
 ) -> Response:
     """Validate a row read's query options, run it, and render the response.
 
@@ -2296,6 +2328,8 @@ def _serve_rows(
     `$metadata` fragment, the download file name, who the caller is
     (`caller_fn`, asked only once the options have been validated) and the
     `$search` column (`search_column_fn`, asked only when there is a `$search`).
+    `hidden_columns` are read but never returned (see `_without_hidden`); a
+    route that hides a column it orders by passes that order in `orderby`.
     """
     # Parse the raw query string once, here: it is needed for duplicate detection,
     # for the $expand rejection below, and again for the @odata.nextLink further
@@ -2418,6 +2452,7 @@ def _serve_rows(
         match_threshold=threshold,
         # CSV is rendered from the JSON page; the others are written natively.
         output=output_format if output_format in ("jsonl", "parquet") else "json",
+        hidden_columns=hidden_columns,
         **version_kwargs,
     )
 

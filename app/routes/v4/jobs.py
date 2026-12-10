@@ -19,6 +19,7 @@ block (402) is not applied: the job was paid for when it ran.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
@@ -116,7 +117,7 @@ def read_job_results(
     select: Optional[str] = Query(None, alias="$select", description="Columns to return, comma-separated."),
     orderby: Optional[str] = Query(None, alias="$orderby", description="Sort order, as on the dataset row route."),
     top: Optional[int] = Query(None, alias="$top", description="Maximum rows to return."),
-    skip: Optional[int] = Query(None, alias="$skip", description="Rows to skip; requires $orderby."),
+    skip: Optional[int] = Query(None, alias="$skip", description="Rows to skip."),
     count: Optional[str] = Query(None, alias="$count", description="'true' to include the total row count."),
     compute: Optional[str] = Query(None, alias="$compute", description="Computed columns, as on the dataset row route."),
     apply: Optional[str] = Query(None, alias="$apply", description="Aggregation, as on the dataset row route."),
@@ -152,6 +153,8 @@ def read_job_results(
         visibility_filters=None,
     )
 
+    orderby, hidden = _result_order(access.job, orderby, select, apply)
+
     with job_store.authorize(job_id):
         return _serve_rows(
             request,
@@ -172,4 +175,40 @@ def read_job_results(
             search=request.query_params.get("$search"),
             match_threshold=request.query_params.get("match_threshold"),
             version_kwargs={},
+            hidden_columns=hidden,
         )
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _result_order(job: dict, orderby: Optional[str], select: Optional[str], apply: Optional[str]):
+    """The `$orderby` to run and the columns to hide, for a read of `job`'s results.
+
+    Results are stored with each row's position in the result, in a column the
+    job's record names (`row_number_column`). The engine reads a result's files
+    and row groups in parallel, so without sorting on it rows come back in no
+    particular order, not the order the job's query gave them. So:
+
+    - no `$orderby`: sort on it, which is the job's own order (and makes
+      `$skip` well-defined, so paging works without one);
+    - an `$orderby`: add it last, so rows the caller's order ties keep the
+      job's order, and pages do not overlap;
+    - `$apply`: neither; the rows it returns are new ones, with no position.
+
+    It is hidden from the response unless `$select` names it. A result stored
+    before row numbers were written has none and is read as it always was.
+    """
+    column = job.get("row_number_column")
+    if not isinstance(column, str) or not _IDENTIFIER.fullmatch(column):
+        return orderby, frozenset()
+    selected = {c.strip() for c in (select or "").split(",")}
+    hidden = frozenset() if column in selected else frozenset({column})
+    if apply and apply.strip():
+        return orderby, hidden
+    if not (orderby and orderby.strip()):
+        return column, hidden
+    named = {term.strip().split()[0] for term in orderby.split(",") if term.strip()}
+    if column in named:
+        return orderby, hidden
+    return f"{orderby}, {column}", hidden

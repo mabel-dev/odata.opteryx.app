@@ -56,8 +56,20 @@ class _LocalFileIO:
             return InputFile(location, None)
 
 
-def _publish(root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1, **catalog_overrides):
-    """Write `sql`'s result in the worker's result layout under root/job_id."""
+ROW_NUMBERS = "__opteryx_row_number"
+
+
+def _publish(
+    root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1, row_numbers=False,
+    **catalog_overrides,
+):
+    """Write `sql`'s result in the worker's result layout under root/job_id.
+
+    `row_numbers` numbers every file's rows in ROW_NUMBERS, as the worker does,
+    and names the column in catalog.json; the job's record names it too
+    (`_completed(row_number_column=ROW_NUMBERS)`).
+    """
+    from draken import vector_from_sequence
     from rugo import parquet as rugo_parquet
 
     session = opteryx.session()
@@ -69,7 +81,18 @@ def _publish(root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1
     prefix = os.path.join(root, job_id)
     os.makedirs(os.path.join(prefix, "data"), exist_ok=True)
     entries = []
+    names = [n.decode("utf-8") if isinstance(n, bytes) else n for n in combined.column_names]
+    columns = [{"name": n, "type": combined.column(n).type_name} for n in names]
+    position = 0
     for index, piece in enumerate(pieces):
+        if row_numbers:
+            numbered = piece.copy()
+            numbered.append_vector(
+                ROW_NUMBERS.encode(),
+                vector_from_sequence(range(position, position + piece.num_rows)),
+            )
+            position += piece.num_rows
+            piece = numbered
         path = os.path.join(prefix, "data", f"part-{index:04d}.parquet")
         data = rugo_parquet.write_parquet_fast(piece, compression="zstd")
         with open(path, "wb") as handle:
@@ -79,8 +102,8 @@ def _publish(root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1
     with open(manifest, "wb") as handle:
         handle.write(encode_parquet_manifest(entries))
 
-    names = [n.decode("utf-8") if isinstance(n, bytes) else n for n in combined.column_names]
-    columns = [{"name": n, "type": combined.column(n).type_name} for n in names]
+    if row_numbers:
+        columns = columns + [{"name": ROW_NUMBERS, "type": "INT64"}]
     catalog = {
         "format-version": 1,
         "job-id": job_id,
@@ -95,6 +118,8 @@ def _publish(root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1
             "read-sources": [],
         },
     }
+    if row_numbers:
+        catalog["row-number-column"] = ROW_NUMBERS
     catalog.update(catalog_overrides)
     with open(os.path.join(prefix, "catalog.json"), "w") as handle:
         handle.write(json.dumps(catalog))
@@ -575,3 +600,107 @@ def test_parquet_of_a_result_in_several_morsels_has_every_row(store, jobs):
         assert sorted(_read_parquet(response.content).column("n")) == (
             [1, 2, 3] if not params else [2, 3]
         )
+
+
+# --- the job's own order ----------------------------------------------------
+
+# Enough rows for more than one row group per file (rugo writes 65,536 a group),
+# in three files: the engine reads both files and groups in parallel, so this
+# comes back out of order unless the read sorts on the row numbers.
+_ORDERED_SQL = "SELECT g, g % 3 AS bucket FROM generate_series(1, 210000) AS g ORDER BY g DESC"
+_ORDERED_ROWS = list(range(210000, 0, -1))
+
+
+@pytest.fixture
+def ordered(store, jobs, monkeypatch):
+    monkeypatch.setattr(interface, "_max_top", lambda: 300000)
+    _publish(store["root"], JOB, sql=_ORDERED_SQL, parts=3, row_numbers=True)
+    jobs.docs[JOB] = _completed(row_number_column=ROW_NUMBERS)
+
+
+def _jsonl(response):
+    assert response.status_code == 200, response.text[:300]
+    return [json.loads(line) for line in response.content.splitlines()]
+
+
+def test_results_come_back_in_the_jobs_order(ordered):
+    for _ in range(3):
+        rows = _jsonl(_client().get(f"/api/v4/job/{JOB}", params={"$format": "jsonl"}))
+        assert [r["g"] for r in rows] == _ORDERED_ROWS
+    assert set(rows[0]) == {"g", "bucket"}, "the row numbers are not returned"
+
+
+@pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
+def test_no_format_returns_the_row_numbers(ordered, fmt):
+    response = _client().get(f"/api/v4/job/{JOB}", params={"$format": fmt, "$top": "5"})
+    assert response.status_code == 200, response.text[:300]
+    if fmt == "parquet":
+        names = _Parquet(response.content).column_names
+    elif fmt == "csv":
+        names = response.text.splitlines()[0].split(",")
+    else:
+        names = list(response.json()["value"][0])
+        assert [r["g"] for r in response.json()["value"]] == _ORDERED_ROWS[:5]
+    assert ROW_NUMBERS not in names
+
+
+def test_pages_walk_the_result_without_an_orderby(ordered):
+    seen = []
+    for skip in range(0, 210000, 70000):
+        rows = _jsonl(
+            _client().get(
+                f"/api/v4/job/{JOB}",
+                params={"$format": "jsonl", "$top": "70000", "$skip": str(skip)},
+            )
+        )
+        seen.extend(r["g"] for r in rows)
+    assert seen == _ORDERED_ROWS
+
+
+def test_rows_an_orderby_ties_keep_the_jobs_order(ordered):
+    rows = _jsonl(
+        _client().get(f"/api/v4/job/{JOB}", params={"$format": "jsonl", "$orderby": "bucket"})
+    )
+    expected = sorted(_ORDERED_ROWS, key=lambda g: g % 3)  # stable: ties keep job order
+    assert [r["g"] for r in rows] == expected
+
+
+def test_a_select_naming_the_row_numbers_returns_them(ordered):
+    response = _client().get(
+        f"/api/v4/job/{JOB}", params={"$select": f"g,{ROW_NUMBERS}", "$top": "3"}
+    )
+    assert response.status_code == 200, response.text[:300]
+    assert response.json()["value"] == [
+        {"g": 210000, ROW_NUMBERS: 0},
+        {"g": 209999, ROW_NUMBERS: 1},
+        {"g": 209998, ROW_NUMBERS: 2},
+    ]
+
+
+def test_an_aggregate_is_not_ordered_by_row_numbers(ordered):
+    response = _client().get(
+        f"/api/v4/job/{JOB}",
+        params={"$apply": "groupby((bucket),aggregate($count as n))", "$orderby": "bucket"},
+    )
+    assert response.status_code == 200, response.text[:300]
+    assert response.json()["value"] == [
+        {"bucket": 0, "n": 70000},
+        {"bucket": 1, "n": 70000},
+        {"bucket": 2, "n": 70000},
+    ]
+
+
+def test_a_count_only_read_does_not_name_the_row_numbers(ordered):
+    response = _client().get(f"/api/v4/job/{JOB}", params={"$top": "0", "$count": "true"})
+    assert response.status_code == 200, response.text[:300]
+    assert response.json()["@odata.count"] == 210000
+
+
+def test_a_row_number_column_name_the_engine_could_not_parse_is_ignored():
+    from app.routes.v4.jobs import _result_order
+
+    assert _result_order({"row_number_column": "x; DROP"}, None, None, None) == (None, frozenset())
+    assert _result_order({}, "g desc", None, None) == ("g desc", frozenset())
+    assert _result_order({"row_number_column": "rn"}, "g desc, rn", None, None) == (
+        "g desc, rn", frozenset({"rn"})
+    )
