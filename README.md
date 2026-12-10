@@ -616,6 +616,7 @@ collected by pytest, and several reference APIs that no longer exist.
 | `GCS_BUCKET` | GCS bucket for data storage | Required |
 | `ODATA_DEFAULT_TOP` | Default $top value when not specified | `100` |
 | `ODATA_MAX_TOP` | Maximum accepted $top value | `25000` |
+| `ODATA_MAX_READ_BYTES` | Most a single query may read from storage, by the engine's plan-time estimate. A larger plan is refused with 400 before any IO (name fewer columns, or filter). `0` turns it off. Needs an opteryx-core that supports `max_read_bytes`; older ones ignore it | `32000000000` |
 | `CORS_ALLOW_ALL` | Allow all CORS origins. Development only — the allowlist in `app/middleware/cors.py` is used otherwise | `false` |
 
 ### Docker Build

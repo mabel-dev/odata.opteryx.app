@@ -1040,6 +1040,32 @@ def _telemetry_kwargs(read_telemetry) -> dict:
     return dict(read_telemetry) if read_telemetry else {}
 
 
+# What one query may read from storage, by the engine's plan-time `read_bytes` meter.
+# A wide `SELECT *` over a large table (ClickBench `hits`, 105 columns, ~40 GB) reads
+# every column to return a few rows; on a 16 GiB instance that stalls on storage reads
+# for minutes or is killed outright, taking the other requests on the instance with it.
+# Refused at plan time instead, before any IO, with advice the caller can act on. The
+# narrow reads and aggregates that work today plan at under 12 GB. 0 turns it off.
+_DEFAULT_MAX_READ_BYTES = 32_000_000_000
+
+# Absent from an engine that predates the guard (and from the stub some tests load this
+# module against); an `except ()` catches nothing.
+try:
+    from opteryx.exceptions import QueryTooLargeError as _QUERY_TOO_LARGE
+except ImportError:
+    _QUERY_TOO_LARGE = ()
+
+
+def _read_limit_kwargs() -> dict:
+    """`execute_logical_plan`'s `max_read_bytes`, or nothing if there is no limit or the
+    installed engine cannot enforce one. Read per call so a config change needs no
+    redeploy."""
+    if not _QUERY_TOO_LARGE:
+        return {}
+    limit = int(get_config("ODATA_MAX_READ_BYTES", str(_DEFAULT_MAX_READ_BYTES)))
+    return {"max_read_bytes": limit} if limit > 0 else {}
+
+
 def _dataset_freshness(read_telemetry, table_name: str) -> tuple[int | None, Any]:
     """(committed epoch ms, snapshot id) of `table_name` as the query read it.
 
@@ -1114,6 +1140,7 @@ def _materialize_logical_plan_result(
         logical_plan,
         connection=session,
         visibility_filters=visibility_filters,
+        **_read_limit_kwargs(),
         **_telemetry_kwargs(read_telemetry),
     )
 
@@ -1288,6 +1315,7 @@ def _execute_and_serialize_rows(
         logical_plan,
         connection=session,
         visibility_filters=visibility_filters,
+        **_read_limit_kwargs(),
         **_telemetry_kwargs(read_telemetry),
     )
 
@@ -1350,6 +1378,7 @@ def _execute_to_parquet(
         logical_plan,
         connection=session,
         visibility_filters=visibility_filters,
+        **_read_limit_kwargs(),
         **_telemetry_kwargs(read_telemetry),
     )
     if result_type != ResultType.TABULAR:
@@ -1922,6 +1951,11 @@ def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
         # Match the $metadata endpoint: an unknown dataset is a 404, not a 400,
         # even though DatasetNotFoundError is (surprisingly) a subclass of SqlError.
         raise HTTPException(status_code=404, detail="dataset not found in catalog") from e
+    except _QUERY_TOO_LARGE as e:
+        # Listed ahead of SqlError, which it is a kind of: it is the one SQL error
+        # whose message is the whole answer, so it is not wrapped as "Invalid query".
+        logger.info(f"Query refused as too large for {table_name}: {e}")
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except (
         opteryx.exceptions.SqlError,
         opteryx.exceptions.IncompatibleTypesError,
