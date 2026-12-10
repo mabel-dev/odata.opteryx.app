@@ -101,7 +101,8 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
                     "message": exc.detail,
                 }
             },
-            headers=_error_headers(request, exc.status_code),
+            # Headers the raiser set (a 409's Retry-After) are part of the answer.
+            headers={**(exc.headers or {}), **_error_headers(request, exc.status_code)},
         )
 
     # For non-v4 endpoints, return standard FastAPI error

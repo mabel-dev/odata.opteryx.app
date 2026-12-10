@@ -147,10 +147,50 @@ def _inject(config: dict, dotted_path: str, value: str, workspace: str) -> None:
     node[parts[-1]] = value
 
 
+_job_factories: dict = {}
+
+
+def _job_results_resolution() -> Resolution:
+    """The reserved `job` workspace: jobs' results, read through app.job_store.
+
+    Never a catalog binding and never the native catalog - `job` is a reserved
+    name, so it means this store and nothing else, for both the data and the
+    settings resolver. The store refuses every job the current request was not
+    authorised for (see app.job_store).
+
+    One factory per results bucket, so the engine's per-workspace connector
+    cache stays put until the configured bucket changes.
+    """
+    from functools import partial
+
+    from opteryx_catalog.iops.fileio import GcsFileIO
+
+    from app.job_store import JobResultMetastore
+    from app.job_store import results_location
+
+    bucket = get_config("RESULTS_BUCKET")
+    if not bucket:
+        raise CatalogResolutionError("job results are not configured: RESULTS_BUCKET is unset")
+    factory = _job_factories.get(bucket)
+    if factory is None:
+        factory = partial(JobResultMetastore, location_of=results_location(bucket), io=GcsFileIO())
+        _job_factories[bucket] = factory
+    return Resolution(OpteryxConnector, {"catalog": factory}, version=f"job-results:{bucket}")
+
+
+def _is_job_workspace(workspace: str) -> bool:
+    from app.job_store import JOB_WORKSPACE
+
+    return (workspace or "").lower() == JOB_WORKSPACE
+
+
 def resolve_workspace(workspace: str) -> Resolution:
     """One workspace name in, one Resolution out - or CatalogResolutionError."""
     if not _WORKSPACE_NAME.match(workspace or ""):
         raise CatalogResolutionError(f"workspace name {workspace!r} is not resolvable")
+
+    if _is_job_workspace(workspace):
+        return _job_results_resolution()
 
     try:
         binding = read_catalog_binding(_catalogs_firestore(), workspace)
@@ -233,4 +273,8 @@ def resolve_workspace_settings(workspace: str) -> Resolution:
     """
     if not _WORKSPACE_NAME.match(workspace or ""):
         raise CatalogResolutionError(f"workspace name {workspace!r} is not resolvable")
+    # The reserved `job` workspace has no catalog entry: its views, settings and
+    # lifecycle questions are answered by the job results store too (it has none).
+    if _is_job_workspace(workspace):
+        return _job_results_resolution()
     return _native_resolution()

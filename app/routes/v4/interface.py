@@ -37,6 +37,7 @@ sys.path.insert(
 
 import base64
 import datetime as dt
+import contextvars
 import decimal
 import hashlib
 import json
@@ -81,6 +82,8 @@ from app.core import _get_firestore_client
 from app.odata.content_negotiation import MEDIA_JSON
 from app.odata.content_negotiation import MEDIA_XML
 from app.odata.content_negotiation import MEDIA_CSV
+from app.odata.content_negotiation import MEDIA_JSONL
+from app.odata.content_negotiation import MEDIA_PARQUET
 from app.odata.content_negotiation import MEDIA_TEXT
 from app.odata.content_negotiation import _accepts
 from app.odata.content_negotiation import require_acceptable
@@ -1117,6 +1120,48 @@ def _materialize_logical_plan_result(
     return _MaterializedResult(column_names or [], columns, num_rows)
 
 
+# `$format` values naming each non-JSON rendering of a row read.
+_FORMAT_NAMES = {
+    "csv": "csv",
+    MEDIA_CSV: "csv",
+    "jsonl": "jsonl",
+    "ndjson": "jsonl",
+    MEDIA_JSONL: "jsonl",
+    "application/jsonl": "jsonl",
+    "parquet": "parquet",
+    MEDIA_PARQUET: "parquet",
+}
+
+# The media type each rendering is served as.
+_FORMAT_MEDIA = {
+    "csv": MEDIA_CSV,
+    "jsonl": MEDIA_JSONL,
+    "parquet": MEDIA_PARQUET,
+}
+
+
+def requested_format(format_values: list[str], accept_header: str | None) -> str:
+    """Which rendering a row read asked for: "json", "csv", "jsonl" or "parquet".
+
+    `$format` asks explicitly; any value not in `_FORMAT_NAMES` keeps the
+    long-standing behaviour (ignored, JSON returned). Without one, an Accept
+    header that admits one of the other formats but not JSON asks for it -- the
+    only reading under which `require_acceptable` let that client through.
+
+    None of these is an OData format. CSV is for tools that can read nothing
+    else (Google Sheets' `=IMPORTDATA(url)`, Excel's Data > From Web); JSON
+    Lines and Parquet are for taking a whole result into another tool.
+    """
+    fmt = (format_values[0] if format_values else "").strip().lower()
+    if fmt:
+        return _FORMAT_NAMES.get(fmt, "json")
+    if accept_header and not _accepts(accept_header, (MEDIA_JSON,)):
+        for name, media in _FORMAT_MEDIA.items():
+            if _accepts(accept_header, (media,)):
+                return name
+    return "json"
+
+
 def wants_csv(format_values: list[str], accept_header: str | None) -> bool:
     """Whether a data request asked for CSV instead of OData JSON.
 
@@ -1176,7 +1221,13 @@ def rows_to_csv(value_bytes: bytes, col_names: list[str]) -> bytes:
 
 
 def _execute_and_serialize_rows(
-    session, logical_plan, top: int, fetch_top: int, visibility_filters=None, read_telemetry=None
+    session,
+    logical_plan,
+    top: int,
+    fetch_top: int,
+    visibility_filters=None,
+    read_telemetry=None,
+    output: str = "json",
 ):
     """Execute a logical plan and serialize its rows straight from Draken
     Morsels to JSON bytes via rugo's native ``write_jsonl``, skipping Python
@@ -1197,7 +1248,15 @@ def _execute_and_serialize_rows(
       - num_rows: rows actually returned (post-truncation).
       - col_names: column names, for logging/consistency with the other paths.
       - has_more_rows: True if `fetch_top` rows came back and were trimmed to `top`.
+
+    `output` picks the rendering of the same rows: "json" (the array above),
+    "jsonl" (one object per line, every line `\n`-terminated) or "parquet" (a
+    Parquet file, typed as the engine typed the columns).
     """
+    if output == "parquet":
+        return _execute_to_parquet(
+            session, logical_plan, top, fetch_top, visibility_filters, read_telemetry
+        )
     from opteryx.constants import ResultType
     from rugo.jsonl import write_jsonl
 
@@ -1225,7 +1284,7 @@ def _execute_and_serialize_rows(
             total_rows += morsel.num_rows
 
     if not jsonl_parts:
-        return b"[]", 0, col_names, False
+        return (b"" if output == "jsonl" else b"[]"), 0, col_names, False
 
     # Every row write_jsonl emits is `\n`-terminated, including the last one,
     # so morsels concatenate safely with no separator needed. Avoid
@@ -1245,8 +1304,48 @@ def _execute_and_serialize_rows(
     else:
         num_rows = total_rows
 
+    if output == "jsonl":
+        return jsonl, num_rows, col_names, has_more_rows
     value_bytes = b"[" + jsonl[:-1].replace(b"\n", b",") + b"]"
     return value_bytes, num_rows, col_names, has_more_rows
+
+
+def _execute_to_parquet(session, logical_plan, top, fetch_top, visibility_filters, read_telemetry):
+    """`_execute_and_serialize_rows` for `output="parquet"`: the rows as one Parquet file.
+
+    Written from the result morsels, so columns keep the engine's types rather
+    than JSON's. An empty result is still a valid file with the result's columns.
+    """
+    from opteryx.constants import ResultType
+    from rugo.parquet import write_parquet_fast
+
+    results_generator, result_type = session.execute_logical_plan(
+        logical_plan,
+        connection=session,
+        visibility_filters=visibility_filters,
+        **_telemetry_kwargs(read_telemetry),
+    )
+    if result_type != ResultType.TABULAR:
+        raise ValueError("this request does not return rows")
+
+    morsels = []
+    total_rows = 0
+    for morsel in results_generator:
+        # Keep one empty morsel: it is the result's schema when no rows come back.
+        if morsel.num_rows or not morsels:
+            morsels.append(morsel)
+            total_rows += morsel.num_rows
+    if not morsels:
+        raise ValueError("the result has no columns to write")
+
+    rows = [m for m in morsels if m.num_rows] or morsels[:1]
+    # `Morsel.combine` takes every morsel, the first included: `a.combine([b])` is just b.
+    combined = rows[0] if len(rows) == 1 else type(rows[0]).combine(rows)
+    has_more_rows = fetch_top > top and total_rows > top
+    if combined.num_rows > top:
+        combined = combined.slice(0, top)
+    col_names = [n.decode("utf-8") if isinstance(n, bytes) else n for n in combined.column_names]
+    return write_parquet_fast(combined, compression="zstd"), combined.num_rows, col_names, has_more_rows
 
 
 def _sanitize_value_for_odata(value: Any) -> Any:
@@ -1428,6 +1527,7 @@ def execute_odata_query(
     version_tag: Optional[str] = None,
     search=None,
     match_threshold: Optional[float] = None,
+    output: str = "json",
 ) -> dict:
     """Execute an OData query and return results.
 
@@ -1453,6 +1553,8 @@ def execute_odata_query(
         search: `(search column, $search text)` -- see ODataLogicalPlanBuilder.build
         match_threshold: the session's `match_threshold` for $search, or None
             for the engine's default
+        output: "json", "jsonl" or "parquet" -- how `value_bytes` renders the
+            rows (see _execute_and_serialize_rows)
 
     Returns:
         dict with keys:
@@ -1559,7 +1661,12 @@ def execute_odata_query(
     count_future = None
     if count_requested:
         count_pool = ThreadPoolExecutor(max_workers=1)
+        # In the request's own context: anything the request scoped to itself
+        # (the job a job route is authorised to read, see app.job_store) must
+        # hold for its count exactly as for its rows. A bare submit runs in an
+        # empty context.
         count_future = count_pool.submit(
+            contextvars.copy_context().run,
             _execute_count_query,
             make_session,
             table_name,
@@ -1578,7 +1685,10 @@ def execute_odata_query(
     read_telemetry = _new_read_telemetry()
 
     try:
-        if strategy == "schema_count_split":
+        # The schema+count split answers with no rows and only column names,
+        # which is all JSON needs. A file format still needs a file: an empty one
+        # with the result's columns, so it takes the standard path.
+        if strategy == "schema_count_split" and output == "json":
             # Special optimization: top=0 with count_requested
             # Report the result's shape and its count, but fetch no data rows
             value_bytes = b"[]"
@@ -1638,6 +1748,7 @@ def execute_odata_query(
                     fetch_top,
                     visibility_filters=visibility_filters,
                     read_telemetry=read_telemetry,
+                    output=output,
                 )
             except Exception as exc:
                 logger.error(
@@ -1712,6 +1823,19 @@ def _parse_search_options(search: Optional[str], match_threshold: Optional[str])
         if not 0 <= threshold <= 1:  # NaN fails this too
             raise out_of_range
     return search_text, threshold
+
+
+def _refuse_job_workspace(workstream: str) -> None:
+    """404 for the reserved `job` workspace on the catalog routes.
+
+    A job's results are read at `/job/{job_id}` (app.routes.v4.jobs), which
+    checks the caller owns the job first. Under a catalog route `job` names
+    nothing, and answers exactly as any other dataset that does not exist.
+    """
+    from app.job_store import JOB_WORKSPACE
+
+    if (workstream or "").lower() == JOB_WORKSPACE:
+        raise HTTPException(status_code=404, detail="dataset not found in catalog")
 
 
 def _caller_context(request: Request, table_name: str) -> SimpleNamespace:
@@ -1934,10 +2058,10 @@ def translate_sql(request: Request, body: TranslateRequest) -> Dict[str, Any]:
         401: {"description": "Missing or invalid authentication (no bearer token or basic auth)"},
         403: {"description": "Forbidden: authenticated but no permission for dataset"},
         404: {"description": "Dataset not found, or the @{label} version selector names a tag/snapshot/previous version that does not exist"},
-        406: {"description": "Accept header does not admit application/json, the only format this route returns"},
+        406: {"description": "Accept header admits none of the formats this route returns (JSON, CSV, JSON Lines, Parquet)"},
         501: {"description": "Unsupported query feature: $expand not implemented"},
     },
-    dependencies=[Depends(require_acceptable(MEDIA_JSON, MEDIA_CSV))],
+    dependencies=[Depends(require_acceptable(MEDIA_JSON, MEDIA_CSV, MEDIA_JSONL, MEDIA_PARQUET))],
 )
 def read_dataset(
     request: Request,
@@ -2111,6 +2235,7 @@ def read_dataset(
     """
     # Set OData-Version header
     response.headers["OData-Version"] = "4.0"
+    _refuse_job_workspace(workstream)
 
     try:
         dataset_name, label = split_dataset_label(dataset)
@@ -2120,6 +2245,58 @@ def read_dataset(
 
     table_name = f"{workstream}.{collection}.{dataset_name}"
 
+    return _serve_rows(
+        request,
+        table_name=table_name,
+        link_path=f"/api/v4/{workstream}/{collection}/{dataset}",
+        context_fragment=f"{workstream}_{collection}_{dataset}",
+        file_stem=f"{workstream}_{collection}_{dataset_name}",
+        caller_fn=lambda: _caller_context(request, table_name),
+        search_column_fn=lambda: _search_column(workstream, collection, dataset_name),
+        filter=filter,
+        orderby=orderby,
+        select=select,
+        top=top,
+        skip=skip,
+        count=count,
+        apply=apply,
+        compute=compute,
+        search=search,
+        match_threshold=match_threshold,
+        version_kwargs=version_kwargs,
+    )
+
+
+def _serve_rows(
+    request: Request,
+    *,
+    table_name: str,
+    link_path: str,
+    context_fragment: str,
+    file_stem: str,
+    caller_fn,
+    search_column_fn,
+    filter: Optional[str],
+    orderby: Optional[str],
+    select: Optional[str],
+    top,
+    skip,
+    count,
+    apply: Optional[str],
+    compute: Optional[str],
+    search: Optional[str],
+    match_threshold: Optional[str],
+    version_kwargs: dict,
+) -> Response:
+    """Validate a row read's query options, run it, and render the response.
+
+    Shared by every route that returns rows of one relation, so they agree on
+    paging, `$skip` without `$orderby`, CSV and `@odata.nextLink`. What differs
+    between them is passed in: the relation, the URL its next page is at, the
+    `$metadata` fragment, the download file name, who the caller is
+    (`caller_fn`, asked only once the options have been validated) and the
+    `$search` column (`search_column_fn`, asked only when there is a `$search`).
+    """
     # Parse the raw query string once, here: it is needed for duplicate detection,
     # for the $expand rejection below, and again for the @odata.nextLink further
     # down. keep_blank_values is on because nextLink has to round-trip a blank
@@ -2149,12 +2326,14 @@ def read_dataset(
 
     search_text, threshold = _parse_search_options(search, match_threshold)
 
-    # CSV is for spreadsheets, which want the whole table: without an explicit
-    # $top it gets the service maximum rather than the JSON default page.
-    csv_requested = wants_csv(query_params.get("$format", []), request.headers.get("accept"))
+    # CSV, JSON Lines and Parquet are for taking the whole table somewhere else:
+    # without an explicit $top they get the service maximum rather than the
+    # JSON default page.
+    output_format = requested_format(query_params.get("$format", []), request.headers.get("accept"))
+    whole_table = output_format != "json"
 
     if top is None:
-        top = _max_top() if csv_requested else _default_top()
+        top = _max_top() if whole_table else _default_top()
     else:
         top = int(top)  # Will raise ValueError if not a valid integer
 
@@ -2213,11 +2392,11 @@ def read_dataset(
         else:
             want_count = bool(count)
 
-    caller = _caller_context(request, table_name)
+    caller = caller_fn()
 
     search_terms = None
     if search_text is not None:
-        search_terms = (_search_column(workstream, collection, dataset_name), search_text)
+        search_terms = (search_column_fn(), search_text)
 
     # Execute the OData query using the core function
     result = _execute_or_http_error(
@@ -2237,6 +2416,8 @@ def read_dataset(
         entitlements=caller.entitlements,
         search=search_terms,
         match_threshold=threshold,
+        # CSV is rendered from the JSON page; the others are written natively.
+        output=output_format if output_format in ("jsonl", "parquet") else "json",
         **version_kwargs,
     )
 
@@ -2258,27 +2439,31 @@ def read_dataset(
     # All paging (LIMIT/OFFSET) should have been pushed down to SQL when
     # possible; no Python-side slicing is necessary.
 
-    if csv_requested:
+    if whole_table:
         headers = {"OData-Version": "4.0", "Cache-Control": "private, max-age=60", **freshness_headers}
-        safe_name = f"{workstream}_{collection}_{dataset_name}".replace('"', "")
-        headers["Content-Disposition"] = f'inline; filename="{safe_name}.csv"'
+        safe_name = file_stem.replace('"', "")
+        headers["Content-Disposition"] = f'inline; filename="{safe_name}.{output_format}"'
         if total_count is not None:
             headers["X-Total-Count"] = str(int(total_count))
         if has_more_rows:
-            # CSV has nowhere to put @odata.nextLink. Say so in a header, and
-            # leave the body a clean table a spreadsheet can import.
+            # A file has nowhere to put @odata.nextLink. Say so in a header, and
+            # leave the body a clean table another tool can import.
             from urllib.parse import urlencode
 
             next_params = dict(query_params)
             next_params["$skip"] = [str(int(skip or 0) + top)]
             next_query = urlencode([(k, v) for k, vs in next_params.items() for v in vs])
-            headers["Link"] = f'</api/v4/{workstream}/{collection}/{dataset}?{next_query}>; rel="next"'
+            headers["Link"] = f'<{link_path}?{next_query}>; rel="next"'
             headers["X-Truncated"] = "true"
-        return Response(
-            content=rows_to_csv(value_bytes, result.get("col_names") or []),
-            media_type="text/csv; charset=utf-8",
-            headers=headers,
-        )
+        if output_format == "csv":
+            content = rows_to_csv(value_bytes, result.get("col_names") or [])
+            media_type = f"{MEDIA_CSV}; charset=utf-8"
+        else:
+            # Written natively by the engine side (see _execute_and_serialize_rows):
+            # an empty JSON Lines body is an empty result, not a missing one.
+            content = result["value_bytes"] or b""
+            media_type = _FORMAT_MEDIA[output_format]
+        return Response(content=content, media_type=media_type, headers=headers)
 
     # Build the response body directly as bytes -- value_bytes is already a
     # complete, valid JSON array (see _execute_and_serialize_rows), so it's
@@ -2290,8 +2475,7 @@ def read_dataset(
     # Per OData spec, the top-level resource set can only have:
     # @odata.context, value, @odata.count, @odata.nextLink
     # Use underscore form for context URI to match EntitySet name in metadata (CSDL SimpleIdentifier compliance)
-    full_resource_fragment = f"{workstream}_{collection}_{dataset}"
-    context_value = f"/api/v4/$metadata#{full_resource_fragment}"
+    context_value = f"/api/v4/$metadata#{context_fragment}"
 
     body_parts = [
         b'{"@odata.context":',
@@ -2329,7 +2513,7 @@ def read_dataset(
 
         # Build the nextLink URL (relative URL in the OData spec)
         next_query = urlencode(query_items)
-        next_link = f"/api/v4/{workstream}/{collection}/{dataset}?{next_query}"
+        next_link = f"{link_path}?{next_query}"
         body_parts.append(b',"@odata.nextLink":' + json.dumps(next_link).encode("utf-8"))
 
     body_parts.append(b"}")
@@ -2467,6 +2651,7 @@ def count_dataset(
     """Count the rows a dataset (optionally filtered or searched) holds."""
     from urllib.parse import parse_qs
 
+    _refuse_job_workspace(workstream)
     try:
         dataset_name, label = split_dataset_label(dataset)
     except ValueError as e:
@@ -2722,6 +2907,7 @@ def dataset_metadata(
     """
     # Set OData-Version header
     response.headers["OData-Version"] = "4.0"
+    _refuse_job_workspace(workstream)
 
     # Split off a `@{label}` version selector, if present. Every use of `dataset`
     # below this point -- catalog identifiers, entity names, permission checks --

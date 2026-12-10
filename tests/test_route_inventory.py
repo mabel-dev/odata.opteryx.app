@@ -39,6 +39,9 @@ FROZEN_ROUTES = [
     # Asked for by the owner on 2026-12-08 (web.opteryx ODATA-SHARE-DESIGN.md):
     # Studio's "Connect a tool (OData)" turns the editor's SQL into a feed URL.
     ("POST", "/api/v4/$translate"),
+    # Asked for by the owner on 2026-12-10: job results move from the jobs API's
+    # download to OData, read as a dataset at `/job/<job id>`.
+    ("GET", "/api/v4/job/{job_id}"),
 ]
 
 

@@ -21,6 +21,10 @@ MEDIA_XML = "application/xml"
 # can only read CSV (Google Sheets IMPORTDATA, Excel From Web); see
 # `wants_csv` and `rows_to_csv` in routes/v4/interface.py.
 MEDIA_CSV = "text/csv"
+# Not OData formats either. Offered on the data routes for taking a whole
+# result into another tool; see `requested_format` in routes/v4/interface.py.
+MEDIA_JSONL = "application/x-ndjson"
+MEDIA_PARQUET = "application/vnd.apache.parquet"
 # The `/$count` path segment answers with a bare integer (OData v4 §11.2.10).
 MEDIA_TEXT = "text/plain"
 
@@ -103,4 +107,12 @@ def require_acceptable(*acceptable: str):
     return _dependency
 
 
-__all__ = ["MEDIA_CSV", "MEDIA_JSON", "MEDIA_TEXT", "MEDIA_XML", "require_acceptable"]
+__all__ = [
+    "MEDIA_CSV",
+    "MEDIA_JSON",
+    "MEDIA_JSONL",
+    "MEDIA_PARQUET",
+    "MEDIA_TEXT",
+    "MEDIA_XML",
+    "require_acceptable",
+]
