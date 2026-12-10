@@ -414,7 +414,12 @@ def test_the_store_only_serves_the_job_workspace():
 
 
 def test_the_job_workspace_resolves_to_the_job_store(monkeypatch):
+    import opteryx_catalog.iops.fileio as fileio
+
     monkeypatch.setattr(catalog_resolver, "get_config", lambda key, default=None: "results-store")
+    # No storage client: resolving builds one, and needs no credentials to be tested.
+    monkeypatch.setattr(fileio, "GcsFileIO", lambda *a, **k: object())
+    catalog_resolver._job_factories.clear()
 
     for resolve in (catalog_resolver.resolve_workspace, catalog_resolver.resolve_workspace_settings):
         resolution = resolve("job")
@@ -462,11 +467,27 @@ def test_an_empty_jsonl_result_is_an_empty_body(store, jobs):
     assert response.content == b""
 
 
-def _read_parquet(data):
-    import pyarrow.parquet as pq
-    import io
+class _Parquet:
+    """A Parquet file read back with rugo (odata's own dependency; no pyarrow)."""
 
-    return pq.read_table(io.BytesIO(data))
+    def __init__(self, data):
+        from rugo import parquet as rugo_parquet
+
+        metadata = rugo_parquet.read_metadata_from_memoryview(memoryview(data))
+        self.num_rows = metadata.num_rows
+        self.column_names = [c.name for c in metadata.schema_columns]
+        self.types = {c.name: c.logical_type for c in metadata.schema_columns}
+        self._columns = {name: [] for name in self.column_names}
+        for morsel in rugo_parquet.read_parquet(bytes(data)):
+            for name in self.column_names:
+                self._columns[name].extend(morsel.column(name.encode()).to_pylist())
+
+    def column(self, name):
+        return self._columns[name]
+
+
+def _read_parquet(data):
+    return _Parquet(data)
 
 
 def test_parquet_keeps_the_engine_types(store, jobs):
@@ -483,8 +504,8 @@ def test_parquet_keeps_the_engine_types(store, jobs):
     assert response.headers["x-total-count"] == "9"
     table = _read_parquet(response.content)
     assert table.column_names == ["id", "name", "gravity"]
-    assert table.column("id").to_pylist() == list(range(1, 10))
-    assert str(table.schema.field("gravity").type).startswith("decimal")
+    assert table.column("id") == list(range(1, 10))
+    assert table.types["gravity"].startswith("decimal")
 
 
 def test_parquet_by_accept_header(store, jobs):
@@ -551,6 +572,6 @@ def test_parquet_of_a_result_in_several_morsels_has_every_row(store, jobs):
     for params in ({}, {"$filter": "n gt 1"}):
         response = _client().get(f"/api/v4/job/{JOB}", params={"$format": "parquet", **params})
         assert response.status_code == 200, response.text
-        assert sorted(_read_parquet(response.content).column("n").to_pylist()) == (
+        assert sorted(_read_parquet(response.content).column("n")) == (
             [1, 2, 3] if not params else [2, 3]
         )
