@@ -55,3 +55,13 @@ def test_service_export_never_leaks_the_flag():
     for path_item in paths.values():
         for operation in path_item.values():
             assert export_api_docs.DOCS_PUBLIC_FLAG not in operation
+
+
+def test_export_documents_auth_and_server():
+    schema = export_api_docs._build_openapi(service, "public")
+    assert schema["servers"] == [{"url": "https://odata.opteryx.app"}]
+    assert set(schema["components"]["securitySchemes"]) == {"BearerAuth", "BasicAuth"}
+    for path_item in schema["paths"].values():
+        for operation in path_item.values():
+            assert operation["security"] == [{"BearerAuth": []}, {"BasicAuth": []}, {}]
+            assert not [p for p in operation.get("parameters", []) if p["name"].lower() == "authorization"]

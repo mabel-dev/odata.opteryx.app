@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.auth.anonymous import anonymous_policy_claim
+from app.auth.anonymous import invalidate_anonymous_policy_cache
 from app.auth.permissions import anonymous_may_read
 from app.main import service
 
@@ -59,6 +60,8 @@ class TestPermissionFiltering:
     @pytest.mark.requires_catalog
     def test_anonymous_service_document_lists_only_anonymous_readable(self):
         """An anonymous service document lists only relations an anonymous caller may read."""
+        # The autouse fixture seeds the policy cache empty; these read the live store.
+        invalidate_anonymous_policy_cache()
         response = client.get("/api/v4/")
         assert response.status_code == 200
         names = [entry["name"] for entry in response.json()["value"]]
@@ -68,6 +71,8 @@ class TestPermissionFiltering:
     @pytest.mark.requires_catalog
     def test_anonymous_metadata_describes_only_anonymous_readable(self):
         """Anonymous $metadata describes only relations an anonymous caller may read."""
+        # The autouse fixture seeds the policy cache empty; these read the live store.
+        invalidate_anonymous_policy_cache()
         response = client.get("/api/v4/$metadata")
         assert response.status_code == 200
         names = re.findall(r'Term="Custom.Resource" String="([^"]+)"', response.text)

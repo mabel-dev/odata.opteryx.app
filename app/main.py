@@ -71,7 +71,11 @@ async def lifespan(app: FastAPI):
     yield
 
 
-service = FastAPI(title="Opteryx OData v4 Service", lifespan=lifespan)
+service = FastAPI(
+    title="Opteryx OData v4 Service",
+    lifespan=lifespan,
+    servers=[{"url": "https://odata.opteryx.app"}],
+)
 
 # Register exception handlers for OData v4 error format
 service.add_exception_handler(ODataError, odata_error_handler)

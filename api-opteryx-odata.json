@@ -4,6 +4,11 @@
     "title": "Opteryx OData v4 Service",
     "version": "0.1.0"
   },
+  "servers": [
+    {
+      "url": "https://odata.opteryx.app"
+    }
+  ],
   "paths": {
     "/api/v4/": {
       "get": {
@@ -13,24 +18,6 @@
         "summary": "OData v4 Service Document",
         "description": "Returns the OData v4 service document listing all accessible EntitySets grouped by workspace and collection.",
         "operationId": "get_service_document_api_v4__get",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Service document with EntitySet list and access metadata",
@@ -60,7 +47,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v4/$metadata": {
@@ -71,24 +67,6 @@
         "summary": "OData v4 Service-wide EDMX Metadata",
         "description": "Returns the complete OData v4 EDMX metadata document describing all EntityTypes and EntitySets accessible to the authenticated user.",
         "operationId": "get_edmx_metadata_api_v4__metadata_get",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "EDMX metadata document (XML)",
@@ -119,7 +97,282 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v4/job/{job_id}": {
+      "get": {
+        "tags": [
+          "OData v4"
+        ],
+        "summary": "Read a job's results",
+        "description": "Read the results of a job you submitted, with the same query options and formats as a dataset's row route. Only the job's submitter can read its results. A job that is still running or that failed returns 409, and results past their retention return 410.",
+        "operationId": "read_job_results_api_v4_job__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "$filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Row filter, as on the dataset row route.",
+              "title": "$Filter"
+            },
+            "description": "Row filter, as on the dataset row route."
+          },
+          {
+            "name": "$select",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Columns to return, comma-separated.",
+              "title": "$Select"
+            },
+            "description": "Columns to return, comma-separated."
+          },
+          {
+            "name": "$orderby",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sort order, as on the dataset row route.",
+              "title": "$Orderby"
+            },
+            "description": "Sort order, as on the dataset row route."
+          },
+          {
+            "name": "$top",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Maximum rows to return.",
+              "title": "$Top"
+            },
+            "description": "Maximum rows to return."
+          },
+          {
+            "name": "$skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Rows to skip.",
+              "title": "$Skip"
+            },
+            "description": "Rows to skip."
+          },
+          {
+            "name": "$count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "'true' to include the total row count.",
+              "title": "$Count"
+            },
+            "description": "'true' to include the total row count."
+          },
+          {
+            "name": "$compute",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Computed columns, as on the dataset row route.",
+              "title": "$Compute"
+            },
+            "description": "Computed columns, as on the dataset row route."
+          },
+          {
+            "name": "$apply",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Aggregation, as on the dataset row route.",
+              "title": "$Apply"
+            },
+            "description": "Aggregation, as on the dataset row route."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Job Results Api V4 Job  Job Id  Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed query option"
+          },
+          "401": {
+            "description": "Missing or invalid authentication"
+          },
+          "404": {
+            "description": "No such job, or not one you submitted"
+          },
+          "406": {
+            "description": "Accept header admits none of the formats this route returns"
+          },
+          "409": {
+            "description": "The job has not finished, or it finished without results"
+          },
+          "410": {
+            "description": "The job's results are past their retention and have been deleted"
+          },
+          "503": {
+            "description": "The job's record could not be read"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v4/$translate": {
+      "post": {
+        "tags": [
+          "OData v4"
+        ],
+        "summary": "Translate SQL into an OData query",
+        "description": "Given one SELECT, returns the dataset and OData query options (`$filter`, `$select`, `$orderby`, `$top`, `$skip`, `$apply`, `$compute`) that return exactly the same rows -- or, when there are none, a `code` and a one-sentence `reason`. The SQL is parsed and bound as the caller, never run; the translation is then rebuilt as the row route would and both plans are compared, so `ok: true` means the same query, not a similar one. A query that does not translate can still be read over OData by saving it as a view (`fallback: \"view\"`).",
+        "operationId": "translate_sql_api_v4__translate_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ok: true, entity, params, path}` or `{ok: false, code, reason, fallback}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Translate Sql Api V4  Translate Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication; this route has no anonymous use"
+          },
+          "422": {
+            "description": "The body is not `{\"sql\": \"...\"}`"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v4/{workstream}/{collection}/{dataset}": {
@@ -208,10 +461,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Skip N rows for pagination (server-driven). Requires $orderby: without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging.",
+              "description": "Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging.",
               "title": "$Skip"
             },
-            "description": "Skip N rows for pagination (server-driven). Requires $orderby: without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
+            "description": "Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
           },
           {
             "name": "$orderby",
@@ -340,22 +593,6 @@
               "title": "$Apply"
             },
             "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))."
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
           }
         ],
         "responses": {
@@ -382,7 +619,7 @@
             "description": "Dataset not found, or the @{label} version selector names a tag/snapshot/previous version that does not exist"
           },
           "406": {
-            "description": "Accept header does not admit application/json, the only format this route returns"
+            "description": "Accept header admits none of the formats this route returns (JSON, CSV, JSON Lines, Parquet)"
           },
           "501": {
             "description": "Unsupported query feature: $expand not implemented"
@@ -397,7 +634,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v4/{workstream}/{collection}/{dataset}/$count": {
@@ -489,22 +735,6 @@
               "title": "Match Threshold"
             },
             "description": "With $search only: minimum similarity (0 to 1)."
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
           }
         ],
         "responses": {
@@ -541,7 +771,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v4/{workstream}/{collection}/{dataset}/$metadata": {
@@ -550,7 +789,7 @@
           "OData v4"
         ],
         "summary": "Per-dataset OData EDMX metadata",
-        "description": "Returns OData $metadata (EDMX) for a single dataset, including column types and nullability, plus custom annotations carrying column statistics (Custom.Statistics.Min/Max, Min/MaxPrefix for text columns, DistinctValueCount, NullCount, Distribution, and CIDR for IPv4 columns), the source type name (Custom.OriginalType, Custom.SourceType), the caller's access (Custom.Role, Custom.Policy), dataset and column descriptions (Custom.Description, Custom.LLMDescribed), latest-snapshot metadata (Custom.Snapshot.Id/TotalRecords/TotalDataSize/CommitMessage/Author/ProducedBy, the last naming what made the commit as `kind:name` -- the segment after the colon is a catalog object for `task` and `view`, and a channel for `upload`), physical sort order (Custom.SortOrder.Column/Direction), snapshot tags (Custom.Tags.Count and Custom.Tags, a Collection of Records with Name, SnapshotId and CreatedBy), vector indexes (Custom.VectorIndexes, a Collection of Records with Name, Column, Method and Build), the dataset this one was FORKED from, if any (Custom.Fork, a Record with Upstream, RevisionsBehind, RevisionsAhead, BaseSnapshot, LastSyncMs and ForkedBy -- the two revision figures are UPPER BOUNDS, since a sequence number advances on every commit including maintenance, so render them as \"at most N\"; zero is exact, and the annotation is absent entirely for a dataset nobody cloned), the standing source list the current content was built from (Custom.Sources.Complete and Custom.Sources, a Collection of Records with Dataset and Visible), the commit receipt of the snapshot described (Custom.ReadSources.Reported, Custom.ReadSources.Truncated and Custom.ReadSources, a Collection of Records with Dataset, SnapshotId, ResolvedBy and Visible), and who READ that version (Custom.Consumers.Truncated and Custom.Consumers, a Collection of Records with Dataset, Visible, SnapshotId - the consumer's own version - Commits and ProducedBy; omitted entirely, flag included, when the lookup could not run, so an empty Collection beside the flag means nothing read it). Both name every source, including datasets the caller holds no grant on - a name is not readable data, and provenance that cannot be followed is not provenance - and Visible says which of those names the caller may actually read, so a client can decline to offer a link that would 403 rather than withholding the citation. Also materialized-view state (Custom.MaterializedView.*). Annotations are omitted where they do not apply to the dataset kind or are unavailable. The dataset segment may carry a `@{label}` version selector -- `dataset@current`, `dataset@previous`, `dataset@{tag}`, or `dataset@{snapshot_id}` -- and the Custom.Snapshot.* and Custom.ReadSources.* annotations describe that version rather than the current one. Custom.Tags and Custom.Sources do NOT: a tag is a pin on the dataset and the source list is a property of its current content, so both are the same on every version's document.",
+        "description": "Returns OData $metadata (EDMX) for a single dataset, including column types and nullability, plus custom annotations carrying column statistics (Custom.Statistics.Min/Max, Min/MaxPrefix and Min/MaxLength for text columns, ContentType/ListDelimiter and their shares for text columns, DistinctValueCount, NullCount, Distribution, and CIDR for IPv4 columns), the source type name (Custom.OriginalType, Custom.SourceType), the caller's access (Custom.Role, Custom.Policy), dataset and column descriptions (Custom.Description, Custom.LLMDescribed), latest-snapshot metadata (Custom.Snapshot.Id/TotalRecords/TotalDataSize/CommitMessage/Author/ProducedBy, the last naming what made the commit as `kind:name` -- the segment after the colon is a catalog object for `task` and `view`, and a channel for `upload`), physical sort order (Custom.SortOrder.Column/Direction), snapshot tags (Custom.Tags.Count and Custom.Tags, a Collection of Records with Name, SnapshotId and CreatedBy), the dataset this one was FORKED from, if any (Custom.Fork, a Record with Upstream, RevisionsBehind, RevisionsAhead, BaseSnapshot, LastSyncMs and ForkedBy -- the two revision figures are UPPER BOUNDS, since a sequence number advances on every commit including maintenance, so render them as \"at most N\"; zero is exact, and the annotation is absent entirely for a dataset nobody cloned), the standing source list the current content was built from (Custom.Sources.Complete and Custom.Sources, a Collection of Records with Dataset and Visible), the commit receipt of the snapshot described (Custom.ReadSources.Reported, Custom.ReadSources.Truncated and Custom.ReadSources, a Collection of Records with Dataset, SnapshotId, ResolvedBy and Visible), and who READ that version (Custom.Consumers.Truncated and Custom.Consumers, a Collection of Records with Dataset, Visible, SnapshotId - the consumer's own version - Commits and ProducedBy; omitted entirely, flag included, when the lookup could not run, so an empty Collection beside the flag means nothing read it). Both name every source, including datasets the caller holds no grant on - a name is not readable data, and provenance that cannot be followed is not provenance - and Visible says which of those names the caller may actually read, so a client can decline to offer a link that would 403 rather than withholding the citation. Also materialized-view state (Custom.MaterializedView.*). Annotations are omitted where they do not apply to the dataset kind or are unavailable. The dataset segment may carry a `@{label}` version selector -- `dataset@current`, `dataset@previous`, `dataset@{tag}`, or `dataset@{snapshot_id}` -- and the Custom.Snapshot.* and Custom.ReadSources.* annotations describe that version rather than the current one. Custom.Tags and Custom.Sources do NOT: a tag is a pin on the dataset and the source list is a property of its current content, so both are the same on every version's document.",
         "operationId": "dataset_metadata_api_v4__workstream___collection___dataset___metadata_get",
         "parameters": [
           {
@@ -578,22 +817,6 @@
             "schema": {
               "type": "string",
               "title": "Dataset"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
             }
           }
         ],
@@ -634,7 +857,16 @@
             }
           }
         },
-        "x-docs-summary": "Returns the OData `$metadata` (EDMX) document for one dataset: column types and nullability, plus the `Custom.*` annotations below. An annotation is left out where it doesn't apply to the dataset's kind or isn't available.\n\n| Annotation | What it carries |\n| --- | --- |\n| `Custom.Statistics.*` | Per-column `Min`/`Max` (`MinPrefix`/`MaxPrefix` for text), `DistinctValueCount`, `NullCount`, `Distribution`, and `CIDR` for IPv4 columns |\n| `Custom.OriginalType`, `Custom.SourceType` | The column's type in its source |\n| `Custom.Role`, `Custom.Policy` | Your access to the dataset |\n| `Custom.Description`, `Custom.LLMDescribed` | Dataset and column descriptions |\n| `Custom.Snapshot.*` | `Id`, `TotalRecords`, `TotalDataSize`, `CommitMessage`, `Author`, and `ProducedBy` - what made the commit, as `kind:name` |\n| `Custom.SortOrder.*` | Physical sort `Column` and `Direction` |\n| `Custom.Tags`, `Custom.Tags.Count` | Snapshot tags: `Name`, `SnapshotId`, `CreatedBy` |\n| `Custom.VectorIndexes` | Vector indexes: `Name`, `Column`, `Method`, `Build` |\n| `Custom.Fork` | The dataset this one was forked from: `Upstream`, `RevisionsBehind`, `RevisionsAhead`, `BaseSnapshot`, `LastSyncMs`, `ForkedBy`. The revision counts are upper bounds (zero is exact). Absent if it isn't a fork |\n| `Custom.Sources`, `Custom.Sources.Complete` | The datasets the current content was built from: `Dataset`, `Visible` |\n| `Custom.ReadSources.*` | What this snapshot's commit read: `Dataset`, `SnapshotId`, `ResolvedBy`, `Visible`, plus `Reported` and `Truncated` flags |\n| `Custom.Consumers.*` | Who read this version: `Dataset`, `SnapshotId`, `Commits`, `ProducedBy`, `Visible`, plus a `Truncated` flag. Absent if the lookup couldn't run; an empty list means nothing read it |\n| `Custom.MaterializedView.*` | Materialized-view state |\n\nSource and consumer lists name every dataset, including ones you can't read; `Visible` says which you can.\n\nAdd a `@{label}` version selector (`dataset@previous`, `dataset@{tag}`, `dataset@{snapshot_id}`) to describe another version. `Custom.Snapshot.*` and `Custom.ReadSources.*` follow the label; `Custom.Tags` and `Custom.Sources` always describe the dataset as it is now."
+        "x-docs-summary": "Returns the OData `$metadata` (EDMX) document for one dataset: column types and nullability, plus the `Custom.*` annotations below. An annotation is left out where it doesn't apply to the dataset's kind or isn't available.\n\n| Annotation | What it carries |\n| --- | --- |\n| `Custom.Statistics.*` | Per-column `Min`/`Max` (`MinPrefix`/`MaxPrefix` for text), `MinLength`/`MaxLength` (text and binary, in bytes), `ContentType`, `ListDelimiter` and their shares (text), `DistinctValueCount`, `NullCount`, `Distribution`, and `CIDR` for IPv4 columns |\n| `Custom.OriginalType`, `Custom.SourceType` | The column's type in its source |\n| `Custom.Role`, `Custom.Policy` | Your access to the dataset |\n| `Custom.Description`, `Custom.LLMDescribed` | Dataset and column descriptions |\n| `Custom.Snapshot.*` | `Id`, `TotalRecords`, `TotalDataSize`, `CommitMessage`, `Author`, and `ProducedBy` - what made the commit, as `kind:name` |\n| `Custom.SortOrder.*` | Physical sort `Column` and `Direction` |\n| `Custom.Tags`, `Custom.Tags.Count` | Snapshot tags: `Name`, `SnapshotId`, `CreatedBy` |\n| `Custom.Fork` | The dataset this one was forked from: `Upstream`, `RevisionsBehind`, `RevisionsAhead`, `BaseSnapshot`, `LastSyncMs`, `ForkedBy`. The revision counts are upper bounds (zero is exact). Absent if it isn't a fork |\n| `Custom.Sources`, `Custom.Sources.Complete` | The datasets the current content was built from: `Dataset`, `Visible` |\n| `Custom.ReadSources.*` | What this snapshot's commit read: `Dataset`, `SnapshotId`, `ResolvedBy`, `Visible`, plus `Reported` and `Truncated` flags |\n| `Custom.Consumers.*` | Who read this version: `Dataset`, `SnapshotId`, `Commits`, `ProducedBy`, `Visible`, plus a `Truncated` flag. Absent if the lookup couldn't run; an empty list means nothing read it |\n| `Custom.MaterializedView.*` | Materialized-view state |\n\nSource and consumer lists name every dataset, including ones you can't read; `Visible` says which you can.\n\nAdd a `@{label}` version selector (`dataset@previous`, `dataset@{tag}`, `dataset@{snapshot_id}`) to describe another version. `Custom.Snapshot.*` and `Custom.ReadSources.*` follow the label; `Custom.Tags` and `Custom.Sources` always describe the dataset as it is now.",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
       }
     }
   },
@@ -652,6 +884,21 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "TranslateRequest": {
+        "properties": {
+          "sql": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Sql",
+            "description": "One SELECT statement."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sql"
+        ],
+        "title": "TranslateRequest"
       },
       "ValidationError": {
         "properties": {
@@ -692,6 +939,17 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "BasicAuth": {
+        "type": "http",
+        "scheme": "basic"
       }
     }
   }

@@ -25,3 +25,37 @@ def docs_metadata(
         route_kwargs["description"] = description
 
     return route_kwargs
+
+
+# The routes read `Authorization` as a plain header, so FastAPI sees one optional
+# parameter and documents no authentication. Derive the security requirement from
+# that parameter rather than restating it per route.
+_AUTH_HEADER = "authorization"
+_SECURITY_SCHEMES = {
+    "BearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+    "BasicAuth": {"type": "http", "scheme": "basic"},
+}
+_HTTP_METHODS = {"get", "put", "post", "delete", "patch", "options", "head", "trace"}
+
+
+def add_security(schema: dict[str, Any]) -> dict[str, Any]:
+    """Replace the Authorization header parameter with OpenAPI security schemes."""
+    for path_item in schema.get("paths", {}).values():
+        for method, operation in path_item.items():
+            if method not in _HTTP_METHODS:
+                continue
+            params = operation.get("parameters", [])
+            if not any(p.get("in") == "header" and p["name"].lower() == _AUTH_HEADER for p in params):
+                continue
+            params = [p for p in params if not (p.get("in") == "header" and p["name"].lower() == _AUTH_HEADER)]
+            if params:
+                operation["parameters"] = params
+            else:
+                del operation["parameters"]
+            # Separate entries are alternatives: any one is accepted.
+            operation["security"] = [{s: []} for s in _SECURITY_SCHEMES]
+            # This service serves a request with no Authorization header as anonymous.
+            operation["security"].append({})
+
+    schema.setdefault("components", {}).setdefault("securitySchemes", {}).update(_SECURITY_SCHEMES)
+    return schema
