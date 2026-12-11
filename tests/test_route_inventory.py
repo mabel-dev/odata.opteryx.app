@@ -42,6 +42,9 @@ FROZEN_ROUTES = [
     # Asked for by the owner on 2026-12-10: job results move from the jobs API's
     # download to OData, read as a dataset at `/job/<job id>`.
     ("GET", "/api/v4/job/{job_id}"),
+    # Asked for by the owner on 2026-12-11: describes a job's columns so Explore
+    # can open a job's results.
+    ("GET", "/api/v4/job/{job_id}/$metadata"),
 ]
 
 

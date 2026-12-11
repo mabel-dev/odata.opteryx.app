@@ -252,8 +252,9 @@ def read_job_metadata(request: Request, job_id: str) -> Any:
     if not columns:
         raise HTTPException(status_code=404, detail="job not found")
 
-    ET.register_namespace("edmx", NS_EDMX)
-    edmx = ET.Element(f"{{{NS_EDMX}}}Edmx", attrib={"Version": "4.0"})
+    # No ET.register_namespace here: it is process-global and would make the
+    # service's main $metadata emit xmlns:edmx twice.
+    edmx = ET.Element(f"{{{NS_EDMX}}}Edmx", attrib={"Version": "4.0", "xmlns:edmx": NS_EDMX})
     services = ET.SubElement(edmx, f"{{{NS_EDMX}}}DataServices")
     schema = ET.SubElement(services, f"{{{NS_EDM}}}Schema", attrib={"Namespace": "job", "xmlns": NS_EDM})
     entity = ET.SubElement(schema, f"{{{NS_EDM}}}EntityType", attrib={"Name": "results"})
