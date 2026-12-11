@@ -54,6 +54,23 @@ def test_unknown_dataset_returns_404(client, monkeypatch):
     assert "not found" in data["detail"].lower()
 
 
+def test_missing_workspace_returns_404(client, monkeypatch):
+    """The catalog's WorkspaceNotFound reaches odata unwrapped when the workspace
+    itself is gone (a dropped one, read by a caller whose grant still reaches
+    it); it is a 404, not an unhandled 500."""
+    from opteryx_catalog.exceptions import WorkspaceNotFound
+
+    def fake_execute_odata_query(*args, **kwargs):
+        raise WorkspaceNotFound("Workspace does not exist: public")
+
+    monkeypatch.setattr(interface, "execute_odata_query", fake_execute_odata_query)
+
+    response = client.get("/api/v4/public/security/cisa_kev")
+
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"].lower()
+
+
 def test_other_sql_errors_still_return_400(client, monkeypatch):
     """Non-DatasetNotFoundError SqlErrors should still map to 400 (unchanged)."""
 

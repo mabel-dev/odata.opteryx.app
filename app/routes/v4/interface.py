@@ -105,6 +105,7 @@ from app.odata.edm_types import RESOURCE_TERM
 from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
 from opteryx_catalog.catalog.dataset import _stored_type_display
+from opteryx_catalog.exceptions import WorkspaceNotFound
 from app.odata.virtual_datasets import PROPERTY_GRAPH_DESCRIPTION
 from app.odata.virtual_datasets import PROPERTY_GRAPH_STRUCTURE_COLUMNS
 from app.odata.virtual_datasets import TASK_DEFINITION_COLUMNS
@@ -1950,6 +1951,11 @@ def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
     except opteryx.exceptions.DatasetNotFoundError as e:
         # Match the $metadata endpoint: an unknown dataset is a 404, not a 400,
         # even though DatasetNotFoundError is (surprisingly) a subclass of SqlError.
+        raise HTTPException(status_code=404, detail="dataset not found in catalog") from e
+    except WorkspaceNotFound as e:
+        # The engine lets the catalog's own error through when the workspace
+        # itself is gone (a dropped one, like demo, read by a caller whose grant
+        # still reaches it). Same answer as a missing dataset, not a 500.
         raise HTTPException(status_code=404, detail="dataset not found in catalog") from e
     except _QUERY_TOO_LARGE as e:
         # Listed ahead of SqlError, which it is a kind of: it is the one SQL error
