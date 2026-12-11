@@ -19,7 +19,7 @@ from app.routes.v4 import interface
 
 class DummyRequest:
     def __init__(self):
-        self.state = type("S", (), {"claims": {"identity": "test-user"}})()
+        self.state = type("S", (), {"claims": {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}})()
         self.headers: dict = {}
 
 

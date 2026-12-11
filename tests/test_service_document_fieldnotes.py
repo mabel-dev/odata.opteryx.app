@@ -76,12 +76,21 @@ def test_a_grant_on_the_fieldnote_itself_is_enough():
     assert not visible("erp", "q5", ["ledger.entries"], "alice", own=own)
 
 
-def test_demo_and_public_follow_their_implicit_grants():
+def test_demo_follows_its_implicit_grant():
     for reads in (["security.epss"], []):
         assert visible("demo", "cve", reads, None)
         assert visible("demo", "cve", reads, "alice")
-        assert not visible("public", "users", reads, None)
-        assert visible("public", "users", reads, "alice")
+
+
+def test_public_follows_the_anonymous_reader_policy_not_an_implicit_grant():
+    """`public` is an ordinary workspace: its fieldnotes are visible through the
+    `anonymous` reader policy on `public.*`, which every token carries, and not
+    to a caller without it."""
+    public_reader = grants_from_policies([{"pattern": "public.*", "role": "reader"}])
+    for reads in (["security.epss"], []):
+        for identity in (None, "alice"):
+            assert visible("public", "users", reads, identity, public_reader)
+            assert not visible("public", "users", reads, identity)
 
 
 def test_no_reads_needs_the_whole_workspace():
@@ -283,7 +292,13 @@ def test_a_signed_in_document_carries_the_fieldnotes_beside_value(monkeypatch):
     note = {"workspace": "erp", "name": "q4", "title": "Q4", "description": ""}
     doc, seen = _document(
         monkeypatch,
-        {"identity": "alice", "policies": [{"pattern": "erp.*", "role": "reader"}]},
+        {
+            "identity": "alice",
+            "policies": [
+                {"pattern": "public.*", "role": "reader"},
+                {"pattern": "erp.*", "role": "reader"},
+            ],
+        },
         [note],
     )
 

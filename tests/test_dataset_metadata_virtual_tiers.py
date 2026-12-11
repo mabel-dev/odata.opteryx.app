@@ -65,10 +65,18 @@ def test_an_owner_may_fetch_the_automation_tables(quiet_catalog):
     assert 'Term="Custom.Role" String="owner"' in body
 
 
-def test_public_offers_the_shape_tables_to_anyone_and_the_rest_to_nobody(quiet_catalog):
-    assert 'Property Name="table_name"' in _render([], "public", "tables")
+def test_public_offers_the_shape_tables_to_its_readers_and_the_rest_to_nobody(quiet_catalog):
+    # Every token carries the `anonymous` reader policy on `public.*`.
+    public_reader = [{"pattern": "public.*", "role": "reader"}]
+    assert 'Property Name="table_name"' in _render(public_reader, "public", "tables")
     with pytest.raises(HTTPException) as raised:
-        _render([], "public", "grants")
+        _render(public_reader, "public", "grants")
+    assert raised.value.status_code == 403
+
+
+def test_public_offers_nothing_without_a_policy(quiet_catalog):
+    with pytest.raises(HTTPException) as raised:
+        _render([], "public", "tables")
     assert raised.value.status_code == 403
 
 

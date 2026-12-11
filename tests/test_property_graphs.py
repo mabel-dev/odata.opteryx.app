@@ -100,7 +100,7 @@ def test_service_wide_metadata_describes_a_graph_without_a_read():
 
 
 class DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

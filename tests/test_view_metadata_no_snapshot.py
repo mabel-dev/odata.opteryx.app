@@ -6,7 +6,7 @@ from app.routes.v4 import interface
 
 
 class DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

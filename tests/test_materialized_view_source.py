@@ -318,7 +318,7 @@ class FakeMVCatalog:
 def _mv_metadata_document(monkeypatch, dataset="my_mv"):
     monkeypatch.setattr(interface, "OpteryxCatalog", FakeMVCatalog)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
     res = interface.dataset_metadata(
         req, resp, workstream="public", collection="examples", dataset=dataset
@@ -409,7 +409,7 @@ def _refresh_trigger(runs_as, target="public.examples.mv_runs_as"):
 def _runs_as_document(monkeypatch, catalog_class, dataset="mv_runs_as"):
     monkeypatch.setattr(interface, "OpteryxCatalog", catalog_class)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
     res = interface.dataset_metadata(
         req, resp, workstream="public", collection="examples", dataset=dataset
@@ -495,7 +495,7 @@ def test_a_suspended_materialized_view_says_so(monkeypatch):
     document is where a client learns it."""
     monkeypatch.setattr(interface, "OpteryxCatalog", FakeSuspendedMVCatalog)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
     res = interface.dataset_metadata(
         req, resp, workstream="public", collection="examples", dataset="mv_suspended"
@@ -547,7 +547,7 @@ def test_never_refreshed_materialized_view_still_has_metadata(monkeypatch):
     whole window between creation and its first refresh."""
     monkeypatch.setattr(interface, "OpteryxCatalog", FakeUnrefreshedMVCatalog)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
 
     res = interface.dataset_metadata(
@@ -594,7 +594,7 @@ def test_plain_dataset_still_reports_table(monkeypatch):
 
     monkeypatch.setattr(interface, "OpteryxCatalog", Catalog)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
     res = interface.dataset_metadata(
         req, resp, workstream="public", collection="examples", dataset="plain_ds"
@@ -621,7 +621,7 @@ def test_old_catalog_wheel_without_dataset_type_reports_table(monkeypatch):
 
     monkeypatch.setattr(interface, "OpteryxCatalog", Catalog)
     req = DummyRequest()
-    req.state.claims = {"identity": "test-user"}
+    req.state.claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
     resp = Response()
     res = interface.dataset_metadata(
         req, resp, workstream="public", collection="examples", dataset="old_wheel_ds"

@@ -24,7 +24,7 @@ from app.routes.v4 import interface
 
 class DummyState:
     # dataset_metadata() requires an authenticated identity on request.state
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

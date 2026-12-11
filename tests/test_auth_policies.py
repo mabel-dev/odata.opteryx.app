@@ -212,8 +212,22 @@ def test_personal_is_offered_everything_as_owner_without_a_policy():
     assert {role for _name, role in offered} == {"owner"}
 
 
-def test_public_is_offered_the_shape_tables_as_reader_without_a_policy():
-    offered = visible_virtual_information_schema([], "public", identity="alice")
+def test_public_holds_no_implicit_grant():
+    """`public` is an ordinary workspace: without a policy it offers nothing."""
+    assert visible_virtual_information_schema([], "public", identity="alice") == []
+
+
+def test_public_is_offered_the_shape_tables_through_the_anonymous_reader_policy():
+    """What every token carries: the `anonymous` reader policy on `public.*`."""
+    policies = [{"pattern": "public.*", "role": "reader", "policy": "anonymous"}]
+    offered = visible_virtual_information_schema(policies, "public", identity="alice")
+
+    assert sorted(_names(offered)) == sorted(SHAPE_TABLES)
+    assert {role for _name, role in offered} == {"reader"}
+
+
+def test_samples_is_offered_the_shape_tables_as_reader_without_a_policy():
+    offered = visible_virtual_information_schema([], "samples", identity="alice")
 
     assert sorted(_names(offered)) == sorted(SHAPE_TABLES)
     assert {role for _name, role in offered} == {"reader"}

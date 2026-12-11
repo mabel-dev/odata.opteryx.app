@@ -27,7 +27,10 @@ OPS_READER = [{"pattern": "ops.*", "role": "reader"}]
 class DummyRequest:
     def __init__(self, policies=()):
         self.state = type("S", (), {})()
-        self.state.claims = {"identity": "test-user", "policies": list(policies)}
+        # Every signed-in token carries the policies issued to `anonymous`,
+        # folded in by authenticate: reader on `public.*`.
+        public_reader = {"pattern": "public.*", "role": "reader"}
+        self.state.claims = {"identity": "test-user", "policies": [public_reader, *policies]}
         self.headers = {}
 
 
@@ -206,11 +209,11 @@ def test_a_source_the_caller_cannot_read_is_named_anyway(catalog):
     assert [record["Visible"] for record in records] == ["false", "false"]
 
 
-def test_a_public_source_is_readable_without_a_policy(catalog):
+def test_a_public_source_is_readable_through_the_anonymous_policy(catalog):
     """Visibility is the same ladder the route applies to the dataset it was
     asked about (`_can_read_relation`), not a bare pattern match -- so `public`
-    is readable to a caller holding no policy at all, and saying otherwise
-    marks a link that works as a dead end."""
+    is readable to a caller through the `anonymous` reader policy every token
+    carries, and saying otherwise marks a link that works as a dead end."""
     catalog({"sources": ["public.open.reference"], "sources-complete": True})
 
     assert _source_records(_render()) == [

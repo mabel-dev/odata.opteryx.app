@@ -108,6 +108,7 @@ def test_the_lookup_set_is_the_resolved_workspaces_plus_personal(monkeypatch):
         {
             "identity": "alice",
             "policies": [
+                {"pattern": "public.*", "role": "reader"},
                 {"pattern": "erp.*", "role": "reader"},
                 {"pattern": "gone.*", "role": "reader"},
             ],

@@ -15,7 +15,7 @@ interface = load_with_stubs("interface_mod", "app", "routes", "v4", "interface.p
 class DummyState:
     # dataset_metadata rejects an unauthenticated caller with a 401 before it
     # reaches the type-mapping logic these tests are actually about.
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

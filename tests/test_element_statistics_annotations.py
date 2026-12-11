@@ -22,7 +22,7 @@ from app.routes.v4.metadata_cache import clear_metadata_cache
 
 
 class DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

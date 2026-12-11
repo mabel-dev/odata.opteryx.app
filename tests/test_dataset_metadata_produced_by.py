@@ -34,7 +34,10 @@ OLD_ID = 1600000000000
 class DummyRequest:
     def __init__(self, policies=()):
         self.state = type("S", (), {})()
-        self.state.claims = {"identity": "test-user", "policies": list(policies)}
+        # Every signed-in token carries the policies issued to `anonymous`,
+        # folded in by authenticate: reader on `public.*`.
+        public_reader = {"pattern": "public.*", "role": "reader"}
+        self.state.claims = {"identity": "test-user", "policies": [public_reader, *policies]}
         self.headers = {}
 
 

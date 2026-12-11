@@ -933,18 +933,19 @@ def get_service_document(
         # showing up regardless - an empty-looking but still-present
         # workspace folder in the tree UI.
         workspace_ids = _drop_unlistable_workspaces(
-            # `public` is unioned in BY NAME because it is universally readable and
-            # nothing in the caller's policies claim says so - implicit grants are
-            # never minted into a token.
+            # `public` needs no union by name: it is an ordinary workspace, and a
+            # signed-in token carries the policies issued to `anonymous` (reader on
+            # `public.*`), folded in by authenticate, so it arrives through
+            # `accessible_workstreams` like any other.
             #
-            # `samples` is universally readable on exactly the same footing and is
-            # DELIBERATELY NOT HERE. It holds the forkable sample datasets, which
+            # `samples` is universally readable (an implicit grant, never minted into
+            # a token) and is DELIBERATELY NOT unioned in. It holds the forkable sample datasets, which
             # are five scale factors of TPC-H: adding it would put forty datasets
             # in the catalog tree of every account on the platform, forever, to be
             # forked once. Readable is not the same as worth listing. Anyone can
             # still SELECT from it or CLONE it by name - see opteryx_access's
-            # `implicit_grants`, which is where both namespaces get their read.
-            db, accessible_workstreams(access_policies_list) | {"public"}
+            # `implicit_grants`, which is where its read comes from.
+            db, accessible_workstreams(access_policies_list)
         )
 
         # The caller's stars, over the same set of workspaces just resolved

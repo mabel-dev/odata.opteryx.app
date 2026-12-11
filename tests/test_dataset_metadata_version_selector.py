@@ -20,7 +20,7 @@ EDM = "http://docs.oasis-open.org/odata/ns/edm"
 
 
 class DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

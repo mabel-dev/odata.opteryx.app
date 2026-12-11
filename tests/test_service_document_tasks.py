@@ -263,16 +263,20 @@ def test_a_task_the_caller_cannot_read_is_not_listed(monkeypatch):
     assert "opteryx.secrets.hidden" not in names
 
 
+# What every token carries: the `anonymous` reader policy on `public.*`.
+PUBLIC_READER = ["anonymous-public-reader", "reader", "public.*"]
+
+
 def test_a_public_task_is_listed_read_only(monkeypatch):
     result = _serve(
         monkeypatch,
-        [task_doc("public", "examples", "demo")],
-        {"identity": "tester", "policies": []},
+        [task_doc("public", "examples", "refresh")],
+        {"identity": "tester", "policies": [PUBLIC_READER]},
     )
 
     entries = {entry["name"]: entry for entry in result["value"]}
-    assert entries["public.examples.demo"]["role"] == "reader"
-    assert entries["public.examples.demo"]["policy"] == "always-allow-read-any-authenticated-user"
+    assert entries["public.examples.refresh"]["role"] == "reader"
+    assert entries["public.examples.refresh"]["policy"] == "anonymous-public-reader"
 
 
 def test_a_personal_task_is_the_owners_alone(monkeypatch):
@@ -340,9 +344,9 @@ def test_demo_data_reports_one_policy_signed_in_or_not(monkeypatch):
         assert entry["policy"] == GLOBAL_UNAUTHENTICATED_READ_POLICY
 
 
-def test_public_data_is_labelled_as_any_signed_in_reader(monkeypatch):
-    from opteryx_access import AUTHENTICATED_READ_POLICY
-
+def test_public_data_is_labelled_with_the_policy_that_reaches_it(monkeypatch):
+    """`public` holds no implicit grant: what reaches it is the `anonymous`
+    reader policy, the same for a signed-in caller and a tokenless one."""
     table = sd.DatasetInfo(
         resource="public.astronomy.planets",
         workspace="public",
@@ -351,12 +355,15 @@ def test_public_data_is_labelled_as_any_signed_in_reader(monkeypatch):
         source="Table",
     )
 
-    result = _serve(monkeypatch, [], {"identity": "tester", "policies": []}, workspace_datasets=[table])
-    entry = {e["name"]: e for e in result["value"]}[table.resource]
-    assert (entry["role"], entry["policy"]) == ("reader", AUTHENTICATED_READ_POLICY)
+    for identity in ("tester", None):
+        claims = {"identity": identity, "policies": [PUBLIC_READER]}
+        result = _serve(monkeypatch, [], claims, workspace_datasets=[table])
+        entry = {e["name"]: e for e in result["value"]}[table.resource]
+        assert (entry["role"], entry["policy"]) == ("reader", "anonymous-public-reader")
 
-    anonymous = _serve(monkeypatch, [], {"identity": None}, workspace_datasets=[table])
-    assert table.resource not in {e["name"] for e in anonymous["value"]}
+    claims = {"identity": "tester", "policies": []}
+    without = _serve(monkeypatch, [], claims, workspace_datasets=[table])
+    assert table.resource not in {e["name"] for e in without["value"]}
 
 
 def test_triggers_are_not_listed(no_soft_delete_check):

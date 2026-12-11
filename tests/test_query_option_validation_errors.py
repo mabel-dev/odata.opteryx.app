@@ -24,7 +24,7 @@ _PATH = "/api/v4/public/geopolitics/countries"
 @pytest.fixture
 def client():
     def fake_require_authentication(request: Request):
-        claims = {"identity": "test-user"}
+        claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
         request.state.claims = claims
         return claims
 

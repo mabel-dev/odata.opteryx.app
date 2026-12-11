@@ -24,7 +24,7 @@ _TABLE = "demo.security.exploit_db"
 @pytest.fixture
 def client():
     def fake_require_authentication(request: Request):
-        claims = {"identity": "test-user"}
+        claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
         request.state.claims = claims
         return claims
 

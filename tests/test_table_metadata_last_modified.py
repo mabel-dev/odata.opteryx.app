@@ -12,7 +12,7 @@ interface = load_with_stubs("interface_mod", "app", "routes", "v4", "interface.p
 
 
 class DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class DummyRequest:

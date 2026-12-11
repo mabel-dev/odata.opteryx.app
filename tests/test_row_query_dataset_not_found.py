@@ -29,7 +29,7 @@ def client():
     from fastapi import Request
 
     def fake_require_authentication(request: Request):
-        claims = {"identity": "test-user"}
+        claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
         request.state.claims = claims
         return claims
 

@@ -229,7 +229,7 @@ class _Workspace:
 
 
 class _DummyState:
-    claims = {"identity": "test-user"}
+    claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
 
 
 class _DummyRequest:

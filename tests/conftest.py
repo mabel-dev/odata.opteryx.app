@@ -293,7 +293,7 @@ def authenticated_client():
     from fastapi.testclient import TestClient
 
     def authenticate(request: Request):
-        claims = {"identity": "test-user"}
+        claims = {"identity": "test-user", "policies": [["anonymous-public", "reader", "public.*"]]}
         request.state.claims = claims
         return claims
 

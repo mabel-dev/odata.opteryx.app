@@ -1043,18 +1043,19 @@ def get_edmx_metadata(request: Request) -> Any:
         # Which workspaces to *fetch* from the catalog. This is a superset of what the
         # caller may see -- a policy on "opteryx.ops.findings" reaches the "opteryx"
         # workspace -- so every dataset it returns is authorized individually below.
-        # `public` is unioned in BY NAME because it is universally readable and
-        # nothing in the caller's policies claim says so - implicit grants are
-        # never minted into a token.
+        # `public` needs no union by name: it is an ordinary workspace, and a
+        # signed-in token carries the policies issued to `anonymous` (reader on
+        # `public.*`), folded in by authenticate, so it arrives through
+        # `accessible_workstreams` like any other.
         #
-        # `samples` is universally readable on exactly the same footing and is
-        # DELIBERATELY NOT HERE. It holds the forkable sample datasets, which
+        # `samples` is universally readable (an implicit grant, never minted into
+        # a token) and is DELIBERATELY NOT unioned in. It holds the forkable sample datasets, which
         # are five scale factors of TPC-H: adding it would put forty datasets
         # in the catalog tree of every account on the platform, forever, to be
         # forked once. Readable is not the same as worth listing. Anyone can
         # still SELECT from it or CLONE it by name - see opteryx_access's
-        # `implicit_grants`, which is where both namespaces get their read.
-        workspace_ids = accessible_workstreams(access_policies_list) | {"public"}
+        # `implicit_grants`, which is where its read comes from.
+        workspace_ids = accessible_workstreams(access_policies_list)
 
         # A workspace that has asked not to be listed (`listed: false`) is
         # dropped here too, by the same function and for the same reason the
