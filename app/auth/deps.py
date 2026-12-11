@@ -233,8 +233,8 @@ def require_authentication(
     what authenticate.opteryx adds to every token, read here because a
     tokenless request never reaches authenticate. This service is the only one
     that serves requests without a token. opteryx-access decides what an
-    anonymous caller may read from that claim: the `demo` workspace implicitly,
-    and whatever has been published to `anonymous`, READ only. A request that DOES send
+    anonymous caller may read from that claim: whatever has been published to
+    `anonymous`, READ only -- there is no implicit anonymous read. A request that DOES send
     credentials, even if malformed, is still rejected: only omitting auth
     entirely counts as "anonymous". Every endpoint is responsible for refusing
     an anonymous caller whatever opteryx-access does not let one read.

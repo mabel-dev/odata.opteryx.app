@@ -5,7 +5,8 @@ Two policies, chosen by the request's Origin:
 - Opteryx's own sites (CORS_ORIGINS) get a credentialed policy: the origin is
   echoed back with Access-Control-Allow-Credentials, as before.
 - Every other site gets a public policy: `Access-Control-Allow-Origin: *` and
-  NO credentials. Anyone can build a page on the anonymous `demo` workspace, or
+  NO credentials. Anyone can build a page on what is published to `anonymous`
+  (all of `public`, for one), or
   call the API with a bearer token their own code holds.
 
 Why the split matters: this service accepts HTTP Basic auth, and browsers
@@ -30,7 +31,7 @@ CORS_ORIGINS = [
     # Docs site "Try it" panel calls this service from the browser
     "https://docs.opteryx.app",
     # Fieldnotes run their queries from the reader's browser, with the
-    # reader's token (or none, for `demo`). notebooks.opteryx.app and
+    # reader's token (or none, for `public`). notebooks.opteryx.app and
     # demo.opteryx.app only redirect there now (opteryx.app#573).
     "https://fieldnotes.opteryx.app",
     "http://127.0.0.1:3000",  # docs-site `npm run dev`, fieldnotes serve.py

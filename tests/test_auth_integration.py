@@ -62,7 +62,7 @@ class TestPermissionFiltering:
         response = client.get("/api/v4/")
         assert response.status_code == 200
         names = [entry["name"] for entry in response.json()["value"]]
-        assert names, "anonymous callers should see the demo datasets"
+        assert names, "anonymous callers should see what is published to anonymous"
         assert [name for name in names if not anonymous_may_read(_anonymous_claims(), name)] == []
 
     @pytest.mark.requires_catalog
@@ -71,7 +71,7 @@ class TestPermissionFiltering:
         response = client.get("/api/v4/$metadata")
         assert response.status_code == 200
         names = re.findall(r'Term="Custom.Resource" String="([^"]+)"', response.text)
-        assert names, "anonymous callers should see the demo datasets"
+        assert names, "anonymous callers should see what is published to anonymous"
         assert [name for name in names if not anonymous_may_read(_anonymous_claims(), name)] == []
 
     def test_data_endpoint_requires_auth(self):

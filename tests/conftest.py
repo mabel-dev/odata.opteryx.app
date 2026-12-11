@@ -156,8 +156,8 @@ def anonymous_policies_publish_nothing(monkeypatch):
     """A tokenless request reads the policies issued to `anonymous` from Firestore
     (app.auth.anonymous); never let it reach Firestore.
 
-    The claim's cache is seeded empty, so a tokenless caller holds only its
-    implicit `demo` read. Without this the outcome depended on the machine: with
+    The claim's cache is seeded empty, so a tokenless caller reads nothing at
+    all. Without this the outcome depended on the machine: with
     GCP credentials the live store answered, and in CI (no credentials, by
     design) every tokenless request was a 504 instead of the 401 under test.
     Tests that exercise the store itself invalidate the cache first.

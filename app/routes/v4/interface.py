@@ -3038,8 +3038,8 @@ def dataset_metadata(
         assigned_role = role
         assigned_policy = VIRTUAL_INFORMATION_SCHEMA_POLICY
 
-    # Every catalog object -- the caller's own personal namespace, `public`,
-    # `demo`, and policy-granted workspaces alike -- is opteryx-access's
+    # Every catalog object -- the caller's own personal namespace, `samples`,
+    # and policy-granted workspaces alike (`public` included) -- is opteryx-access's
     # decision on THIS relation, reported with the role and policy it names.
     # Matching on the pattern's workstream alone would let a grant on one
     # dataset disclose every dataset beside it in the same workspace.

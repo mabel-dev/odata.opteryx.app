@@ -301,47 +301,24 @@ def test_a_personal_task_is_the_owners_alone(monkeypatch):
 
 
 def test_an_anonymous_caller_sees_only_what_opteryx_access_lets_it_read(monkeypatch):
-    """`demo` is the only workspace an anonymous caller reads. `public` - including
-    `public.security`, whose transitional anonymous grant opteryx-access 0.2.18
-    dropped - and `samples` need a signed-in identity."""
+    """An anonymous caller reads what is published to `anonymous` and nothing
+    implicitly: not `demo` (dropped, reserved), not `samples`."""
     result = _serve(
         monkeypatch,
         [
-            task_doc("demo", "security", "open"),
-            task_doc("public", "security", "formerly_open"),
-            task_doc("public", "astronomy", "closed"),
+            task_doc("demo", "security", "gone"),
+            task_doc("public", "security", "open"),
+            task_doc("elsewhere", "astronomy", "closed"),
             task_doc("samples", "tpch_sf1", "closed"),
         ],
-        {"identity": None},
+        {"identity": None, "policies": [PUBLIC_READER]},
     )
 
     names = {entry["name"] for entry in result["value"]}
-    assert "demo.security.open" in names
-    assert "public.security.formerly_open" not in names
-    assert "public.astronomy.closed" not in names
+    assert "public.security.open" in names
+    assert "demo.security.gone" not in names
+    assert "elsewhere.astronomy.closed" not in names
     assert "samples.tpch_sf1.closed" not in names
-
-
-def test_demo_data_reports_one_policy_signed_in_or_not(monkeypatch):
-    """Anonymous and signed-in reads of `demo` come from the same built-in reader
-    grant, so they report the same label -- the one opteryx-access names for it.
-    The service document once gave anonymous callers a label of its own, so two
-    endpoints disagreed about the same dataset."""
-    from opteryx_access import GLOBAL_UNAUTHENTICATED_READ_POLICY
-
-    table = sd.DatasetInfo(
-        resource="demo.security.cves",
-        workspace="demo",
-        collection="security",
-        name="cves",
-        source="Table",
-    )
-
-    for claims in ({"identity": None}, {"identity": "tester", "policies": []}):
-        result = _serve(monkeypatch, [], claims, workspace_datasets=[table])
-        entry = {e["name"]: e for e in result["value"]}[table.resource]
-        assert entry["role"] == "reader"
-        assert entry["policy"] == GLOBAL_UNAUTHENTICATED_READ_POLICY
 
 
 def test_public_data_is_labelled_with_the_policy_that_reaches_it(monkeypatch):

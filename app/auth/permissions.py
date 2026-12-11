@@ -18,9 +18,9 @@ logger = get_logger()
 # answered by opteryx-access -- the library the query engine's own gate is
 # answered from -- so the listing, the per-dataset metadata and the query can
 # never disagree about a caller. That includes the anonymous surface: what a
-# caller with no Authorization header may read (the `demo` workspace, see
-# `opteryx_access.UNAUTHENTICATED_WORKSPACE`) is an implicit grant in the
-# library, not an allowlist here. This module only converts claims into the
+# caller with no Authorization header may read is the policies issued to
+# `anonymous` (app.auth.anonymous), decided by the library, not an allowlist
+# here. This module only converts claims into the
 # library's inputs and reports the library's answer in OData's terms.
 
 
@@ -296,7 +296,7 @@ def anonymous_may_read(claims: Dict[str, Any], relation: str) -> bool:
 
     `claims` are the tokenless caller's, as `require_authentication` built them:
     their `policies` are the policies issued to `anonymous` (see
-    app.auth.anonymous). Without them only `demo` would be readable.
+    app.auth.anonymous). Without them nothing is readable.
     """
     return read_access(get_access_policies_from_claims(claims), relation, None) is not None
 
@@ -352,8 +352,8 @@ def virtual_information_schema_role(
     empty, nor withhold one it would fill.
 
     The roles held in the workspace are `opteryx_access.workspace_roles`:
-    implicit grants first (the caller's own `personal`, `public`/`samples` for
-    any signed-in caller, `demo` for everyone), then issued policies -- a role on
+    implicit grants first (the caller's own `personal`, `samples` for any
+    signed-in caller), then issued policies -- a role on
     one relation counting as a role held in its workstream. That is the right
     grain for deciding which tables to OFFER: a caller who owns one dataset
     there can see that dataset's triggers, so the triggers table has rows for

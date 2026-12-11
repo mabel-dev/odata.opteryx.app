@@ -374,7 +374,7 @@ def _get_personal_datasets(db, identity: str) -> list[DatasetInfo]:
 
 
 def _get_tasks(
-    db, workspace_ids: set[str], limit: int = 1000, *, include_unlisted: bool = False
+    db, workspace_ids: set[str], limit: int = 1000
 ) -> list[DatasetInfo]:
     """Retrieve the tasks in the given workspaces, as single-row datasets.
 
@@ -402,9 +402,7 @@ def _get_tasks(
     results: list[DatasetInfo] = []
 
     try:
-        workspace_ids = _drop_unlistable_workspaces(
-            db, workspace_ids, include_unlisted=include_unlisted
-        )
+        workspace_ids = _drop_unlistable_workspaces(db, workspace_ids)
         if not workspace_ids:
             return []
 
@@ -504,7 +502,6 @@ def _fieldnote_visible(
                `{workspace}.*` match it too). Issued to `anonymous`, it
                PUBLISHES the fieldnote: listed to everyone, tokenless
                included - how `opteryx`'s benchmarks and coverage are public.
-               `demo`'s are open by its implicit grant.
       reads    signed in, and the caller's OWN grants - `own`, never the
                ones published to `anonymous` that every token also carries -
                READ every dataset in its `reads` (relative to `workspace`).
@@ -568,7 +565,7 @@ def _get_fieldnotes(
       can_edit   may the caller open it in the designer and save
 
     One subcollection read per workspace in `workspace_ids` (already only the
-    ones the caller's claim reaches, plus `public` or `demo`), not a
+    ones the caller's claim reaches), not a
     collection-group query:
     `items` is too generic a name to group on, and a per-workspace read needs
     no index. Only the listing fields are fetched - a stored definition can be
@@ -646,9 +643,7 @@ def _starred_workspaces(db, workspace_ids: set[str], identity: str) -> list[str]
         return []
 
 
-def _drop_unlistable_workspaces(
-    db, workspace_ids: set[str], *, include_unlisted: bool = False
-) -> set[str]:
+def _drop_unlistable_workspaces(db, workspace_ids: set[str]) -> set[str]:
     """Filter out workspaces that should not be listed, so their datasets never
     reach the collection-group query below in the first place.
 
@@ -687,13 +682,6 @@ def _drop_unlistable_workspaces(
     to -- that field is not written by anything anymore, but a workspace
     already carrying it from before this change is still effectively
     deleted until something clears the doc outright.
-
-    `include_unlisted` keeps a `listed: false` workspace while still dropping a
-    deleted one. For the ANONYMOUS listing only: `demo` is unlisted so it stays
-    out of signed-in catalogs, but it is the whole of what a caller with no
-    credentials can read, and a listing that hid it would show them nothing.
-    (A signed-in listing never fetches `demo` in the first place - implicit
-    grants never reach a token's policies - so the flag only ever matters here.)
     """
     if not workspace_ids:
         return workspace_ids
@@ -732,7 +720,7 @@ def _drop_unlistable_workspaces(
             # their catalog - so this fails toward the status quo, not toward
             # hiding. Mirrors opteryx_catalog's `_guard_is_on`.
             listed = properties.get("listed")
-            if not include_unlisted and listed is not None and not listed:
+            if listed is not None and not listed:
                 gone.add(workspace_id)
         except Exception:
             continue
@@ -740,9 +728,7 @@ def _drop_unlistable_workspaces(
     return workspace_ids - gone
 
 
-def _get_workspace_datasets(
-    db, workspace_ids: set[str], *, include_unlisted: bool = False
-) -> list[DatasetInfo]:
+def _get_workspace_datasets(db, workspace_ids: set[str]) -> list[DatasetInfo]:
     """Retrieve all datasets from the given workspace IDs.
 
     Soft-deleted workspaces are excluded before the collection-group query
@@ -759,9 +745,7 @@ def _get_workspace_datasets(
     results = []
 
     try:
-        workspace_ids = _drop_unlistable_workspaces(
-            db, workspace_ids, include_unlisted=include_unlisted
-        )
+        workspace_ids = _drop_unlistable_workspaces(db, workspace_ids)
         for workspace_id in workspace_ids:
             # Query both datasets and views collection groups
             for coll in ("datasets", "views", PROPERTY_GRAPHS_SUBCOLLECTION):
@@ -863,7 +847,6 @@ def get_service_document(
     identity = claims.get("identity")
 
     from opteryx_access import VIRTUAL_INFORMATION_SCHEMA_POLICY
-    from opteryx_access import implicitly_readable_workspaces
 
     from app.auth.permissions import grants_from_policies
     from app.auth.permissions import read_access
@@ -884,24 +867,19 @@ def get_service_document(
     if identity is None:
         # Anonymous callers (no Authorization header at all — see
         # app.auth.deps.require_authentication) see what opteryx-access lets a
-        # caller with no identity read: the `demo` workspace, plus whatever has
-        # been published to `anonymous` (the tokenless claim's `policies`, see
-        # app.auth.anonymous). Those name the workspaces to fetch (a superset),
-        # and the library decides each dataset in them.
-        #
-        # NOT passed through `_drop_unlistable_workspaces`: `demo` is unlisted
-        # for signed-in catalogs, but it is the whole of the anonymous one.
+        # caller with no identity read: whatever has been published to
+        # `anonymous` (the tokenless claim's `policies`, see app.auth.anonymous).
+        # Those name the workspaces to fetch (a superset), and the library
+        # decides each dataset in them.
         from app.auth.permissions import accessible_workstreams
         from app.auth.permissions import get_access_policies_from_claims
         from app.auth.permissions import grants_from_policies
 
         anonymous_policies = get_access_policies_from_claims(claims)
         anonymous_grants = grants_from_policies(anonymous_policies)
-        anonymous_workspaces = set(implicitly_readable_workspaces(None)) | accessible_workstreams(
-            anonymous_policies
-        )
-        all_datasets = _get_workspace_datasets(db, anonymous_workspaces, include_unlisted=True)
-        all_datasets.extend(_get_tasks(db, anonymous_workspaces, include_unlisted=True))
+        anonymous_workspaces = accessible_workstreams(anonymous_policies)
+        all_datasets = _get_workspace_datasets(db, anonymous_workspaces)
+        all_datasets.extend(_get_tasks(db, anonymous_workspaces))
         fieldnotes = _get_fieldnotes(db, anonymous_workspaces, None, anonymous_grants, [])
         filtered_datasets = []
         for dataset in all_datasets:
@@ -1085,8 +1063,8 @@ def get_service_document(
         "value": entity_sets,
     }
     # Present for every caller, EMPTY and anonymous included: unlike stars,
-    # an anonymous reader can have fieldnotes to see (`demo`'s, and whatever
-    # is published to `anonymous`). See _get_fieldnotes.
+    # an anonymous reader can have fieldnotes to see (whatever is published to
+    # `anonymous`). See _get_fieldnotes.
     document["Custom.Fieldnotes"] = fieldnotes
     # Present for every authenticated caller, EMPTY included: an empty list is
     # a real answer ("nothing starred") and lets a client discard stars it

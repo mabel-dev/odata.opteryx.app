@@ -39,6 +39,8 @@ PUBLISHED = grants_from_policies(
     ]
 )
 DATA_ONLY = grants_from_policies([{"pattern": "opteryx.benchmarks.*", "role": "reader"}])
+# The `anonymous` reader policy on all of `public`, as it is live.
+PUBLIC_READER = grants_from_policies([{"pattern": "public.*", "role": "reader"}])
 
 
 def visible(workspace, name, reads, identity, published=(), own=()):
@@ -76,10 +78,11 @@ def test_a_grant_on_the_fieldnote_itself_is_enough():
     assert not visible("erp", "q5", ["ledger.entries"], "alice", own=own)
 
 
-def test_demo_follows_its_implicit_grant():
+def test_demo_reaches_nobody():
+    # `demo` was dropped; the name is reserved and nothing in it is readable.
     for reads in (["security.epss"], []):
-        assert visible("demo", "cve", reads, None)
-        assert visible("demo", "cve", reads, "alice")
+        assert not visible("demo", "cve", reads, None)
+        assert not visible("demo", "cve", reads, "alice")
 
 
 def test_public_follows_the_anonymous_reader_policy_not_an_implicit_grant():
@@ -174,14 +177,14 @@ class _FakeFirestore:
 def test_lists_visible_fieldnotes_sorted_with_titles():
     db = _FakeFirestore(
         {
-            "demo/$fieldnotes/items": [
+            "public/$fieldnotes/items": [
                 _Doc("cve", {"title": "CVE lookup", "description": "One CVE."}),
                 _Doc("arrivals", {}),
             ],
         }
     )
 
-    listed = sd._get_fieldnotes(db, {"demo"}, None, [], [])
+    listed = sd._get_fieldnotes(db, {"public"}, None, PUBLIC_READER, [])
 
     assert [(n["name"], n["title"], n["description"]) for n in listed] == [
         ("arrivals", "arrivals", ""),
@@ -222,12 +225,12 @@ def test_fetches_only_the_listing_fields_never_the_definition():
 
 def test_reads_are_fully_qualified_and_missing_reads_are_none():
     db = _FakeFirestore(
-        {"demo/$fieldnotes/items": [_Doc("cve", {"reads": ["security.epss", "security.cisa_kev"]}), _Doc("old", {})]}
+        {"public/$fieldnotes/items": [_Doc("cve", {"reads": ["security.epss", "security.cisa_kev"]}), _Doc("old", {})]}
     )
 
-    listed = {n["name"]: n for n in sd._get_fieldnotes(db, {"demo"}, None, [], [])}
+    listed = {n["name"]: n for n in sd._get_fieldnotes(db, {"public"}, None, PUBLIC_READER, [])}
 
-    assert listed["cve"]["reads"] == ["demo.security.epss", "demo.security.cisa_kev"]
+    assert listed["cve"]["reads"] == ["public.security.epss", "public.security.cisa_kev"]
     assert listed["old"]["reads"] == []
 
 
@@ -242,11 +245,11 @@ def test_can_edit_needs_write_over_the_whole_workspace():
     assert sd._get_fieldnotes(_FakeFirestore(items), {"erp"}, "alice", [], reader)[0]["can_edit"] is False
 
 
-def test_nobody_anonymous_edits_demo():
-    db = _FakeFirestore({"demo/$fieldnotes/items": [_Doc("cve", {})]})
-    [note] = sd._get_fieldnotes(db, {"demo"}, None, [], [])
+def test_nobody_anonymous_edits_public():
+    db = _FakeFirestore({"public/$fieldnotes/items": [_Doc("cve", {})]})
+    [note] = sd._get_fieldnotes(db, {"public"}, None, PUBLIC_READER, [])
     assert note["can_edit"] is False and "starred" not in note
-    assert db.read == ["demo/$fieldnotes/items"]
+    assert db.read == ["public/$fieldnotes/items"]
 
 
 def test_a_workspace_with_no_fieldnotes_reads_only_its_items():
@@ -309,11 +312,13 @@ def test_a_signed_in_document_carries_the_fieldnotes_beside_value(monkeypatch):
 
 
 def test_an_anonymous_document_carries_them_too(monkeypatch):
-    doc, seen = _document(monkeypatch, {"identity": None, "policies": []}, [])
+    doc, seen = _document(
+        monkeypatch, {"identity": None, "policies": [{"pattern": "public.*", "role": "reader"}]}, []
+    )
 
     assert doc["Custom.Fieldnotes"] == []
     assert seen["identity"] is None
-    assert "demo" in seen["ids"]
+    assert seen["ids"] == {"public"}
 
 
 def test_fieldnotes_is_an_allowed_origin_and_the_retired_hosts_are_not():

@@ -122,5 +122,6 @@ def test_anonymous_reads_nothing_else(store, relation):
     assert not anonymous_may_read(_claims(), relation)
 
 
-def test_demo_stays_readable(store):
-    assert anonymous_may_read(_claims(), "demo.security.cisa_kev")
+def test_demo_is_not_readable(store):
+    # `demo` was dropped; the name is reserved and reaches nothing.
+    assert not anonymous_may_read(_claims(), "demo.security.cisa_kev")

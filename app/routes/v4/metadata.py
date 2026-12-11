@@ -992,7 +992,6 @@ def get_edmx_metadata(request: Request) -> Any:
         cached_etag, cached_xml, cached_headers = cached
         return metadata_response(cached_xml, cached_etag, cached_headers, if_none_match)
 
-    from opteryx_access import implicitly_readable_workspaces
 
     from app.auth.permissions import grants_from_policies
     from app.auth.permissions import read_access
@@ -1008,18 +1007,16 @@ def get_edmx_metadata(request: Request) -> Any:
         # Anonymous callers (no Authorization header at all — see
         # app.auth.deps.require_authentication) see what opteryx-access lets a
         # caller with no identity read -- the same set, by the same decision,
-        # as the service document's anonymous listing. That is `demo` (implicit)
-        # plus whatever has been published to `anonymous`, which arrives as the
-        # tokenless claim's `policies`.
+        # as the service document's anonymous listing: whatever has been
+        # published to `anonymous`, which arrives as the tokenless claim's
+        # `policies`.
         from app.auth.permissions import accessible_workstreams
         from app.auth.permissions import get_access_policies_from_claims
         from app.auth.permissions import grants_from_policies
 
         anonymous_policies = get_access_policies_from_claims(claims)
         anonymous_grants = grants_from_policies(anonymous_policies)
-        anonymous_workspaces = set(implicitly_readable_workspaces(None)) | accessible_workstreams(
-            anonymous_policies
-        )
+        anonymous_workspaces = accessible_workstreams(anonymous_policies)
         all_datasets = _get_workspace_datasets(db, anonymous_workspaces)
         all_datasets.extend(_get_tasks(db, anonymous_workspaces))
         filtered_datasets = [
