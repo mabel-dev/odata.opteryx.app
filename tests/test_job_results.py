@@ -189,7 +189,12 @@ def _client(identity=OWNER):
         return claims
 
     app = _build_app(authenticate)
+    before = len(app.router.routes)
     app.include_router(job_routes.router)
+    # Ahead of the catalog routes, as app.routes mounts it: `/job/x/$metadata`
+    # is also shaped like a dataset's path.
+    added = app.router.routes[before:]
+    app.router.routes[:] = added + app.router.routes[:before]
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -719,3 +724,34 @@ def test_pages_can_be_read_by_row_number(ordered):
     )
     assert [r["g"] for r in rows] == _ORDERED_ROWS[140000:141000]
     assert ROW_NUMBERS not in rows[0]
+
+
+# --- describing the results ----------------------------------------------------
+
+
+def test_the_owner_reads_the_columns_of_the_results(store, jobs):
+    _publish(store["root"], JOB, row_numbers=True)
+    jobs.docs[JOB] = _completed(row_number_column=ROW_NUMBERS)
+
+    response = _client().get(f"/api/v4/job/{JOB}/$metadata")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/xml")
+    assert 'Name="name"' in response.text
+    assert 'Term="Custom.OriginalType"' in response.text
+    assert 'Term="Custom.Snapshot.TotalRecords"' in response.text
+    assert ROW_NUMBERS not in response.text
+
+
+def test_someone_elses_job_has_no_columns_to_read(store, jobs):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed(owner="bob")
+
+    assert _client().get(f"/api/v4/job/{JOB}/$metadata").status_code == 404
+
+
+def test_a_job_still_running_has_no_columns_yet(store, jobs):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = {"submitted_by": OWNER, "status": "RUNNING", "started_at": _now()}
+
+    assert _client().get(f"/api/v4/job/{JOB}/$metadata").status_code == 409
