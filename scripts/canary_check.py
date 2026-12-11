@@ -8,7 +8,7 @@ every user is still on the previous one. Exit 0 promotes it; anything else
 leaves traffic where it was.
 
 The requests are anonymous, so this exercises what an anonymous caller can
-reach - the `demo` workspace - and nothing that needs a token. That is why
+reach - `public`, through its `anonymous` reader policy - and nothing that needs a token. That is why
 Secret Manager stays in the startup gate (app/preflight.py) and is not left to
 this check.
 
@@ -18,9 +18,9 @@ What it proves, in order:
 2. every dependency, from INSIDE the   /health - the full `health_checks` set,
    new revision                         including the catalog and data bucket
                                         the startup gate no longer probes
-3. the service document                /api/v4/ lists the demo workspace
+3. the service document                /api/v4/ lists the public workspace
 4. the metadata document               /api/v4/$metadata is an EDMX document
-5. a real read through the engine      demo.geopolitics.countries: rows, count
+5. a real read through the engine      public.geopolitics.countries: rows, count
 6. a pushed-down filter and select     region eq 'Europe': only those rows, only
                                         those columns
 7. the error path                      an unknown dataset is a 404, not a 500
@@ -44,7 +44,7 @@ STARTUP_ATTEMPTS = 6
 
 # A stable, small, anonymous-readable table. If it is ever moved or reshaped,
 # change it here - the canary has to read SOMETHING real.
-TABLE = "demo/geopolitics/countries"
+TABLE = "public/geopolitics/countries"
 
 
 class CanaryFailure(Exception):
@@ -99,8 +99,8 @@ def check_health(base):
 def check_service_document(base):
     payload = _json(*_get(base, "/api/v4/"), "service document")
     names = [entry.get("name", "") for entry in payload.get("value", [])]
-    if not any(name.startswith("demo.") for name in names):
-        raise CanaryFailure(f"service document lists no demo dataset: {names[:10]}")
+    if not any(name.startswith("public.") for name in names):
+        raise CanaryFailure(f"service document lists no public dataset: {names[:10]}")
     return f"{len(names)} datasets"
 
 
@@ -146,7 +146,7 @@ def check_filter(base):
 
 
 def check_not_found(base):
-    status, body = _get(base, "/api/v4/demo/geopolitics/no_such_dataset_canary")
+    status, body = _get(base, "/api/v4/public/geopolitics/no_such_dataset_canary")
     if status != 404:
         raise CanaryFailure(f"unknown dataset: expected 404, got HTTP {status}: {body[:300]!r}")
     return "404"
