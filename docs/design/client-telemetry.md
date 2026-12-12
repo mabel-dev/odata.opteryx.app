@@ -1,8 +1,12 @@
 # Client IP, user agent and referer in OData request events
 
-Status: capture IMPLEMENTED in `opteryx-shared-services` 0.3.10 (not yet pinned
-here). Enrichment, derived classification and the `ops.odata_events` columns are
-NOT built; this records the design they should follow.
+Status (2026-12-12): capture is live (`opteryx-shared-services` 0.3.10).
+`ops.odata_events` carries `client_ip`, `referer`, country/ASN/hosting flags,
+`is_crawler`, `is_bot` and `geo_db_version`, filled by the ingest task from
+`opteryx.reference.ip_ranges` (DB-IP Lite, IPv4 only, monthly; "IP geolocation by
+DB-IP.com", CC BY 4.0). Not built: IPv6 geo, region, VPN/proxy, `ip_hash`, and
+the retention job is written (`provision_odata_ip_retention`, xb500) but must
+not be armed yet; see Retention.
 
 ## Pipeline
 
@@ -57,7 +61,26 @@ request; enrichment must treat them as "no data".
   additions, so existing consumers are unaffected. Coordinate with
   `docs/INCREMENTAL_TASK_WINDOWS.md` in xb500, which also rewrites this task.
 
-## Retention (proposed)
+## Retention
+
+STATE: the nulling task exists in xb500 and is NOT armed. Arming is blocked on
+two things.
+
+1. **`ip_hash` does not exist.** The first row that can be nulled is dated
+   2027-03-12 (90 days after the first `client_ip`). Before then the keyed hash
+   must be populated, or returning-client history older than 90 days is lost. The
+   SQL engine has `SHA256` but no keyed hash, and a key cannot sit in task SQL
+   (the catalog would store it), so this needs a Python step or an engine HMAC.
+2. **`odata_events` is not the only copy.** `ops.audit_log` keeps every request's
+   `from` (raw `X-Forwarded-For`), `client_ip` and `peer_ip` inside `json_payload`
+   with no expiry, for every service; silver `ops.stdout_log` the same; bronze
+   `raw_logs.*` for 183 days. `from` has held client addresses since long before
+   this work. Nulling `odata_events` does not satisfy a 90 day policy while those
+   remain. Options: shorten audit_log's raw fields by a task (an UPDATE
+   rewriting JSON text on a very large table), stop writing `from` and `peer_ip`
+   upstream, or state a longer retention honestly. Undecided.
+
+### Proposed policy
 
 - Raw `client_ip`: **90 days**, then nulled by a scheduled rewrite. Raw IPs also
   live in `ops.audit_log` and the raw log tables, whose own retention must be no
