@@ -10,10 +10,10 @@ requires-python = '>=3.14'
 dependencies = [
     "Brotli==1.2.1",
     "cryptography==51.0.1",
-    "fastapi==0.165.2",
+    "fastapi==0.168.0",
     "google-cloud-firestore>=2.34.1",
-    "google-cloud-secret-manager==2.33.0",
-    "google-cloud-storage==3.17.3",
+    "google-cloud-secret-manager==2.34.0",
+    "google-cloud-storage==3.18.1",
     "gqlparser==0.0.6",
     "opteryx-shared-services[web,storage,secrets]==0.3.11",
     "opteryx-core==0.10.17",
