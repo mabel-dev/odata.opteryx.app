@@ -63,22 +63,35 @@ request; enrichment must treat them as "no data".
 
 ## Retention
 
-STATE: the nulling task exists in xb500 and is NOT armed. Arming is blocked on
-two things.
+STATE (2026-12-13): `ip_hash` is live (shared-services 0.3.11, key in Secret
+Manager `odata-ip-hash-key`, attached as `OPTERYX_IP_HASH_KEY`). The nulling task
+for `odata_events` and the scrub tasks below are written and tested in xb500 but
+NOT registered or armed. Nothing is eligible before 2027-03-12.
 
-1. **`ip_hash` does not exist.** The first row that can be nulled is dated
-   2027-03-12 (90 days after the first `client_ip`). Before then the keyed hash
-   must be populated, or returning-client history older than 90 days is lost. The
-   SQL engine has `SHA256` but no keyed hash, and a key cannot sit in task SQL
-   (the catalog would store it), so this needs a Python step or an engine HMAC.
-2. **`odata_events` is not the only copy.** `ops.audit_log` keeps every request's
-   `from` (raw `X-Forwarded-For`), `client_ip` and `peer_ip` inside `json_payload`
-   with no expiry, for every service; silver `ops.stdout_log` the same; bronze
-   `raw_logs.*` for 183 days. `from` has held client addresses since long before
-   this work. Nulling `odata_events` does not satisfy a 90 day policy while those
-   remain. Options: shorten audit_log's raw fields by a task (an UPDATE
-   rewriting JSON text on a very large table), stop writing `from` and `peer_ip`
-   upstream, or state a longer retention honestly. Undecided.
+Every place the raw client address is persisted, and what bounds it:
+
+| store | holds | bound |
+|---|---|---|
+| Cloud Logging `_Default` | everything | 30 days (platform) |
+| `gs://mabel_logs` sink | stdout, requests | 60 days (bucket retention policy beats the 7 day lifecycle rule) |
+| bronze `raw_logs.*` | verbatim lines | 183 days, deliberately (silver rebuild window) |
+| `ops.audit_log`, `ops.stdout_log` | `from`, `client_ip` in `json_payload` | none, until `provision_log_ip_scrub` |
+| `ops.request_log` | `remote_ip`: Cloud Run's request log names the REAL caller | none, until `provision_log_ip_scrub` |
+| `ops.odata_events` | `client_ip` | none, until `provision_odata_ip_retention` |
+
+`provision_log_ip_scrub` overwrites the value with `-` in the three silver tables
+for rows older than 90 days (the field stays, other fields and `ip_hash` are
+untouched, the old Python-repr copy in `message` is scrubbed too). It is
+idempotent and has no lower bound. The first run is a backlog from 2026-07-20, so
+run each statement once by hand before scheduling. The dialect has no JSON key
+removal, so it is a chain of constant-pattern `REGEXP_REPLACE`.
+
+DECIDED 2026-12-13: raw logs are kept for up to 90 days. Bronze `raw_logs.*`
+retention is now 90 days (was 183; `provision_raw_log_retention`, registered, the
+oldest bronze row is 2026-10-02 so nothing is deleted before about 2026-12-31).
+Silver keeps its rows with addresses scrubbed after 90 days. The silver backlog
+(everything before 2026-09-14) was scrubbed on 2026-12-13. Table snapshots may
+still hold the originals until they expire; not yet checked.
 
 ### Proposed policy
 
