@@ -5,18 +5,32 @@ from typing import Dict
 from typing import Optional
 
 import requests
+import jwt
 from fastapi import Header
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
 from google.api_core import exceptions as gcp_exceptions
-from jose import JWTError
-from jose import jwt as jose_jwt
 from opteryx_shared_services.logging import get_logger
 
 from app.auth.external_auth import authenticate_with_external_service
 from opteryx_shared_services.config import get_config
 from app.secret_store import load_public_key
+
+# PyJWT, not python-jose: python-jose let a caller who picked `alg: HS256`
+# sign with our *public* key as the HMAC secret whenever that key was DER
+# (GHSA-3qf3-8w2g-rqmx), and has no fixed release. authenticate.opteryx moved
+# to PyJWT for the same reason.
+#
+# Every refusal - bad signature, wrong algorithm, malformed key or token -
+# must be a 401, never an unhandled 500 reachable by anonymous callers.
+# `PyJWTError` is the base of all of PyJWT's; `ValueError` covers a key the
+# crypto backend itself cannot parse.
+TOKEN_ERRORS = (jwt.PyJWTError, ValueError)
+
+# The only algorithm authenticate.opteryx signs with. Never the token's own
+# `alg` header: that is how the caller chooses HS256.
+ALLOWED_ALGORITHMS = ["RS256"]
 
 
 @lru_cache(maxsize=30)
@@ -51,6 +65,19 @@ def _fetch_jwks(auth_url: str, timeout: float = 2.0):
 
 
 logger = get_logger()
+
+
+def _jwks_keys(doc: Optional[dict], kid: Optional[str]) -> list:
+    """The verification keys in a JWKS document that could have signed a
+    token naming `kid`: the one carrying that `kid`, or every key when the
+    token names none."""
+    if not doc:
+        return []
+    try:
+        keys = jwt.PyJWKSet.from_dict(doc).keys
+    except TOKEN_ERRORS:
+        return []
+    return [k.key for k in keys if kid is None or k.key_id == kid]
 
 
 def _normalize_claims(claims: Dict[str, Any]) -> Dict[str, Any]:
@@ -120,18 +147,17 @@ def require_bearer_token(authorization: Optional[str] = Header(None)) -> Dict[st
     audience = get_config("DATA_AUDIENCE", "opteryx")
 
     try:
-        headers = jose_jwt.get_unverified_header(token)
-    except JWTError as exc:
+        headers = jwt.get_unverified_header(token)
+    except TOKEN_ERRORS as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token header"
         ) from exc
-    alg = headers.get("alg")
     kid = headers.get("kid")
 
     # Check issuer/audience in the token claims (unverified) first
     try:
-        claims_unverified = jose_jwt.get_unverified_claims(token)
-    except JWTError as exc:
+        claims_unverified = jwt.decode(token, options={"verify_signature": False})
+    except TOKEN_ERRORS as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token claims"
         ) from exc
@@ -155,46 +181,51 @@ def require_bearer_token(authorization: Optional[str] = Header(None)) -> Dict[st
     ):  # pragma: no cover - best-effort fallback
         pub_key = None
 
-    options = {"require_exp": True, "require_iss": True, "verify_nbf": True, "verify_iat": True}
+    # exp, nbf, iat, iss and aud are all verified by default; these must be present.
+    options = {"require": ["exp", "iss"]}
 
     # If we got a public key from the secret store, use it directly
     if pub_key:
         try:
-            claims = jose_jwt.decode(
+            claims = jwt.decode(
                 token,
                 pub_key,
-                algorithms=[alg] if alg else None,
+                algorithms=ALLOWED_ALGORITHMS,
                 options=options,
                 issuer=issuer,
                 audience=audience,
             )
             # Normalize claims structure
             return _normalize_claims(claims)
-        except JWTError as exc:
+        except TOKEN_ERRORS as exc:
             logger.info(f"Token verification failed with secret store key: {exc}")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
             ) from exc
 
     # Otherwise, attempt JWKS fallback
-    jwks = _fetch_jwks(auth_url)
-    if jwks:
+    keys = _jwks_keys(_fetch_jwks(auth_url), kid)
+    failure: Optional[Exception] = None
+    for key in keys:
         try:
-            claims = jose_jwt.decode(
+            claims = jwt.decode(
                 token,
-                jwks,
-                algorithms=[alg] if alg else None,
+                key,
+                algorithms=ALLOWED_ALGORITHMS,
                 options=options,
                 issuer=issuer,
                 audience=audience,
             )
-            # Normalize claims structure
-            return _normalize_claims(claims)
-        except JWTError as exc:
-            logger.info(f"Token verification failed using remote JWKS: {exc}")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
-            ) from exc
+        except TOKEN_ERRORS as exc:
+            failure = exc
+            continue
+        # Normalize claims structure
+        return _normalize_claims(claims)
+    if failure is not None:
+        logger.info(f"Token verification failed using remote JWKS: {failure}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+        ) from failure
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 

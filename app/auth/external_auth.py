@@ -17,10 +17,9 @@ from typing import Optional
 from typing import Tuple
 
 import requests
+import jwt
 from fastapi import HTTPException
 from fastapi import status
-from jose import JWTError
-from jose import jwt as jose_jwt
 from opteryx_shared_services.config import get_config
 from opteryx_shared_services.logging import get_logger
 
@@ -200,8 +199,8 @@ def _request_token_claims(auth_url: str, username: str, password: str) -> Dict[s
 
         # Decode JWT to extract claims (no verification needed - already validated by auth service)
         try:
-            claims = jose_jwt.get_unverified_claims(access_token)
-        except JWTError as exc:
+            claims = jwt.decode(access_token, options={"verify_signature": False})
+        except (jwt.PyJWTError, ValueError) as exc:
             logger.error(f"Failed to decode JWT from auth service: {exc}")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
