@@ -3,7 +3,7 @@ name: Deploy
 # Every change to main is deployed by this workflow, and only by it (it replaces the
 # `odata-opteryx` Cloud Build trigger, whose build steps lived in GCP rather than here):
 #
-#   tests ─► build + push (x86_64) ─► canary revision ─► promote
+#   tests ─► build + push (x86_64) ─► canary revision ─► downstream gate ─► promote
 #
 # 1. tests     The unit suite (ci.yml).
 # 2. build     The image, on x86_64 because that is what Cloud Run runs, so it installs the
@@ -14,7 +14,12 @@ name: Deploy
 #              as an anonymous client would: /health (every dependency, from inside the new
 #              revision), the service document, $metadata, a real read and a filtered read
 #              through the engine, and the 404 path.
-# 4. promote   Only now does traffic move - all of it, to that exact revision, never a rebuild.
+# 4. gate      The clients users run, as published, reading from the canary
+#              (downstream/README.md): opteryx-sqlalchemy, the SQL the Superset engine spec
+#              generates, dbt-opteryx's own integration matrix, and the docs notebooks that
+#              use opteryx.app. A change to OData that breaks any of them stops here, before
+#              it takes traffic. A separate job, without the deploy identity's credentials.
+# 5. promote   Only now does traffic move - all of it, to that exact revision, never a rebuild.
 #              The run summary records the revision that was serving and the command that
 #              puts traffic back on it.
 #
@@ -57,10 +62,16 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   deploy:
-    name: Build, canary, promote
+  deploy:
+    name: Build, canary
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      revision: ${{ steps.canary.outputs.revision }}
+      url: ${{ steps.canary.outputs.url }}
+      traffic: ${{ steps.previous.outputs.traffic }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -169,16 +180,6 @@ jobs:
       - name: Canary check
         run: python3 scripts/canary_check.py "${{ steps.canary.outputs.url }}"
 
-      - name: Promote
-        run: |
-          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" \
-            --to-revisions="${{ steps.canary.outputs.revision }}=100" \
-            --remove-tags=canary \
-            --region="$REGION" \
-            --project="$PROJECT_ID" \
-            --quiet
-          echo "promoted: \`${{ steps.canary.outputs.revision }}\` now takes 100% of traffic" | tee -a "$GITHUB_STEP_SUMMARY"
-
       - name: Canary failed - traffic not moved
         if: failure() && steps.canary.outputs.revision != ''
         run: |
@@ -188,8 +189,128 @@ jobs:
             echo "The failed revision \`${{ steps.canary.outputs.revision }}\` keeps the \`canary\` tag at ${{ steps.canary.outputs.url }} for inspection."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  downstream:
+    # downstream/README.md. The clients users run, as published, reading from the canary.
+    # Statements go to the production jobs service; only their results are read from the
+    # canary, the path users' clients will take once it is promoted.
+    #
+    # Its own job, with no Google credentials (no id-token): it runs code from PyPI, from
+    # mabel-dev/dbt-opteryx, from joocer/superset and from the docs notebooks, none of which
+    # may act as the deploy identity. Only the opteryx.app test client's secret is here.
+    name: Downstream gate
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ODATA_URL: ${{ needs.deploy.outputs.url }}
+      CLIENT_ID: ${{ secrets.OPTERYX_TEST_CLIENT }}
+      CLIENT_SECRET: ${{ secrets.OPTERYX_TEST_TOKEN }}
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          # Not 3.14: dbt-core's support lags the service's Python.
+          python-version: "3.13"
+
+      - name: Install the published clients
+        id: clients
+        # Latest from PyPI, unpinned: what `pip install dbt-opteryx` gives a user today.
+        # pandas, matplotlib and requests are what the docs notebooks %pip install.
+        run: |
+          python -m pip install -U pip
+          python -m pip install pytest opteryx-sqlalchemy dbt-opteryx pandas matplotlib requests
+          version() { python -c "from importlib.metadata import version; print(version('$1'))"; }
+          for package in opteryx-sqlalchemy dbt-opteryx dbt-core; do
+            echo "gate client: $package $(version "$package")"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "dbt_opteryx=$(version dbt-opteryx)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/downstream"
+          curl -fsSL https://raw.githubusercontent.com/joocer/superset/master/superset/db_engine_specs/opteryx.py \
+            -o "$RUNNER_TEMP/downstream/superset_opteryx_spec.py"
+
+      - name: dbt-opteryx at the installed release
+        # Its integration project and expected-failure list, as of the release under test.
+        uses: actions/checkout@v4
+        with:
+          repository: mabel-dev/dbt-opteryx
+          ref: version-${{ steps.clients.outputs.dbt_opteryx }}
+          path: _downstream/dbt-opteryx
+          persist-credentials: false
+
+      # Each check below runs even when an earlier one failed, so one deploy reports every
+      # client it breaks. Promote never runs after a failure in any of them.
+
+      - name: opteryx-sqlalchemy and Superset
+        if: ${{ !cancelled() && steps.clients.outcome == 'success' }}
+        env:
+          SUPERSET_SPEC: ${{ runner.temp }}/downstream/superset_opteryx_spec.py
+        run: python -m pytest -q downstream
+
+      - name: dbt integration matrix
+        if: ${{ !cancelled() && steps.clients.outcome == 'success' }}
+        env:
+          OPTERYX_WORKSPACE: opteryx_ci
+          # Its own collection: dbt-opteryx's CI builds in opteryx_ci.dbt, maybe at the same time.
+          OPTERYX_COLLECTION: odata_gate
+        run: python downstream/run_dbt.py _downstream/dbt-opteryx
+
+      - name: Docs notebooks
+        # From where Colab opens them. The dbt notebook builds in personal.<test client id>
+        # and drops its models at the end.
+        if: ${{ !cancelled() && steps.clients.outcome == 'success' }}
+        run: |
+          base=https://raw.githubusercontent.com/mabel-dev/docs.opteryx.app/main/docs-site/public/notebooks
+          python downstream/run_notebooks.py \
+            "$base/build-models-with-dbt-on-opteryx-app.ipynb" \
+            "$base/query-opteryx-app-with-sqlalchemy.ipynb" \
+            "$base/query-public-data-with-odata.ipynb"
+
+      - name: Gate failed - traffic not moved
+        if: failure()
+        run: |
+          {
+            echo "**Downstream gate failed.** Traffic stayed on \`${{ needs.deploy.outputs.traffic }}\`."
+            echo ""
+            echo "The revision \`${{ needs.deploy.outputs.revision }}\` keeps the \`canary\` tag at ${{ needs.deploy.outputs.url }} for inspection."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote
+    needs: [deploy, downstream]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Promote
+        run: |
+          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" \
+            --to-revisions="${{ needs.deploy.outputs.revision }}=100" \
+            --remove-tags=canary \
+            --region="$REGION" \
+            --project="$PROJECT_ID" \
+            --quiet
+          echo "promoted: \`${{ needs.deploy.outputs.revision }}\` now takes 100% of traffic" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Record SBOM (opteryx.app#583)
         uses: mabel-dev/.github/actions/sbom-record@5491fda5b20a431f86e739e5f0aff5cf0de358bb
         with:
-          image: ${{ steps.push.outputs.image }}
+          image: ${{ needs.deploy.outputs.image }}
           workload: //run.googleapis.com/projects/${{ env.PROJECT_ID }}/locations/${{ env.REGION }}/services/${{ env.CLOUD_RUN_SERVICE }}
