@@ -18,7 +18,7 @@ dependencies = [
     "opteryx-shared-services[web,storage,secrets]==0.3.12",
     "opteryx-core==0.10.18",
     "opteryx-catalog[kms]==0.4.214",
-    "opteryx-access==0.2.25",
+    "opteryx-access==0.2.26",
     "opteryx-iceberg==0.2.3",
     "pyjwt[crypto]==2.15.1",
     "python-multipart==0.0.34",
