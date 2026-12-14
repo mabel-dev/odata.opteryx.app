@@ -2,6 +2,10 @@
 
 Every query here runs on the production jobs service; its rows are read back
 through OData's /api/v4/job/{id}, which is the route under test.
+
+Every statement is built from the constants in this file; nothing outside it
+reaches a query. That is why the f-strings passed to `text()` carry a
+`nosemgrep` for Semgrep's SQL-injection rule.
 """
 
 import datetime
@@ -50,7 +54,7 @@ def test_timestamps_floats_and_nulls(engine):
 
 def test_empty_result_still_describes_its_columns(engine):
     with engine.connect() as conn:
-        result = conn.execute(text(f"SELECT cve_id, date_added FROM {KEV} WHERE 1 = 0"))
+        result = conn.execute(text(f"SELECT cve_id, date_added FROM {KEV} WHERE 1 = 0"))  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
         assert list(result.keys()) == ["cve_id", "date_added"]
         assert result.fetchall() == []
 
@@ -65,7 +69,7 @@ def test_result_spanning_several_pages(engine):
 def test_streamed_read(engine):
     seen = 0
     with engine.connect().execution_options(yield_per=5000) as conn:
-        for partition in conn.execute(text(f"SELECT cve_id FROM {NVD} LIMIT 12000")).partitions():
+        for partition in conn.execute(text(f"SELECT cve_id FROM {NVD} LIMIT 12000")).partitions():  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
             seen += len(partition)
     assert seen == 12000
 
@@ -120,5 +124,5 @@ def test_schema_discovery(engine):
 @pytest.mark.parametrize("result_format", ["json", "ndjson"])
 def test_result_formats(engine, result_format):
     with engine.connect().execution_options(result_format=result_format) as conn:
-        result = conn.execute(text(f"SELECT cve_id FROM {KEV} LIMIT 10")).fetchall()
+        result = conn.execute(text(f"SELECT cve_id FROM {KEV} LIMIT 10")).fetchall()  # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
     assert len(result) == 10
