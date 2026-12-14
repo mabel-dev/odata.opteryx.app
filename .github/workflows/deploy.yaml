@@ -194,7 +194,7 @@ jobs:
     # canary, the path users' clients will take once it is promoted.
     #
     # Its own job, with no Google credentials (no id-token): it runs code from PyPI, from
-    # mabel-dev/dbt-opteryx, from joocer/superset and from the docs notebooks, none of which
+    # mabel-dev/dbt-opteryx, from apache/superset and from the docs notebooks, none of which
     # may act as the deploy identity. Only the opteryx.app test client's secret is here.
     name: Downstream gate
     needs: deploy
@@ -231,7 +231,7 @@ jobs:
           done | tee -a "$GITHUB_STEP_SUMMARY"
           echo "dbt_opteryx=$(version dbt-opteryx)" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/downstream"
-          curl -fsSL https://raw.githubusercontent.com/joocer/superset/master/superset/db_engine_specs/opteryx.py \
+          curl -fsSL https://raw.githubusercontent.com/apache/superset/master/superset/db_engine_specs/opteryx.py \
             -o "$RUNNER_TEMP/downstream/superset_opteryx_spec.py"
 
       - name: dbt-opteryx at the installed release

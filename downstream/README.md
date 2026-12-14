@@ -12,7 +12,7 @@ only secret it has is the opteryx.app test client's.
 | Suite | What it runs | Catches |
 |---|---|---|
 | `test_sqlalchemy.py` | opteryx-sqlalchemy from PyPI | the read path: types, nulls, empty results, paging, streaming, formats, schema discovery, and the dbt unit-test query shape |
-| `test_superset.py` | the SQL the Superset engine spec generates (joocer/superset), through the same driver | every time grain, date filters, virtual tables, SQL Lab's async submit, the dataset picker |
+| `test_superset.py` | the SQL the Superset engine spec generates (upstream apache/superset), through the same driver | every time grain, date filters, virtual tables, SQL Lab's async submit, the dataset picker |
 | `run_dbt.py` | dbt-opteryx from PyPI, with its own integration feature matrix at the release's tag | everything dbt sends: introspection, materialisations, data and unit tests, snapshots, docs |
 | `run_notebooks.py` | the docs notebooks that use opteryx.app (dbt, SQLAlchemy, OData), fetched from where Colab opens them | anything a reader following the docs would hit, such as the dbt notebook's unit test failing with a 400 on 2026-12-14 |
 
@@ -27,7 +27,7 @@ Statements go to the production jobs service. Only reads go to the canary, throu
 ```bash
 pip install pytest opteryx-sqlalchemy dbt-opteryx
 export ODATA_URL=https://odata.opteryx.app CLIENT_ID=... CLIENT_SECRET=...
-curl -fsSL https://raw.githubusercontent.com/joocer/superset/master/superset/db_engine_specs/opteryx.py -o /tmp/opteryx_spec.py
+curl -fsSL https://raw.githubusercontent.com/apache/superset/master/superset/db_engine_specs/opteryx.py -o /tmp/opteryx_spec.py
 SUPERSET_SPEC=/tmp/opteryx_spec.py python -m pytest -q downstream
 git clone --branch version-$(pip show dbt-opteryx | sed -n 's/^Version: //p') https://github.com/mabel-dev/dbt-opteryx /tmp/dbt-opteryx
 OPTERYX_WORKSPACE=opteryx_ci OPTERYX_COLLECTION=odata_gate python downstream/run_dbt.py /tmp/dbt-opteryx
