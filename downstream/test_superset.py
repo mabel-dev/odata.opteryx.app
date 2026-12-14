@@ -2,7 +2,7 @@
 
 Superset itself is too heavy to install for a deploy gate, so this takes the
 query shapes from the Opteryx engine spec (SUPERSET_SPEC, a copy of
-superset/db_engine_specs/opteryx.py from the joocer/superset fork, fetched by
+superset/db_engine_specs/opteryx.py from upstream apache/superset, fetched by
 deploy.yaml) and runs them the way Superset does: every time grain in a chart
 query over a virtual table, its date filters, SQL Lab's async submit, and the
 schema discovery behind the dataset picker.
