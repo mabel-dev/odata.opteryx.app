@@ -40,16 +40,13 @@ def test_strings_and_dates(engine):
 
 
 def test_timestamps_floats_and_nulls(engine):
-    result = rows(
-        engine,
-        f"SELECT published_at, cvss_score FROM {NVD} WHERE cvss_score IS NULL LIMIT 3"
-        f" UNION ALL SELECT published_at, cvss_score FROM {NVD} WHERE cvss_score IS NOT NULL LIMIT 3",
-    )
-    assert len(result) == 6
-    assert all(isinstance(published, datetime.datetime) for published, _ in result)
-    scores = [score for _, score in result]
-    assert None in scores
-    assert any(isinstance(score, float) for score in scores)
+    # Two reads: Opteryx does not parse a LIMIT on each side of a UNION ALL.
+    unscored = rows(engine, f"SELECT published_at, cvss_score FROM {NVD} WHERE cvss_score IS NULL LIMIT 3")
+    scored = rows(engine, f"SELECT published_at, cvss_score FROM {NVD} WHERE cvss_score IS NOT NULL LIMIT 3")
+    assert len(unscored) == len(scored) == 3
+    assert all(isinstance(published, datetime.datetime) for published, _ in unscored + scored)
+    assert all(score is None for _, score in unscored)
+    assert all(isinstance(score, float) for _, score in scored)
 
 
 def test_empty_result_still_describes_its_columns(engine):
@@ -78,20 +75,32 @@ def test_aggregate_over_typed_null_fixture_union_all(engine):
     # The shape of a dbt unit test: a fixture CTE whose missing columns are typed
     # NULLs, the model's aggregate over it, and the expected rows UNION ALLed on.
     # This is what failed for the Colab notebook on 2026-12-14 (a 400 reading results).
+    # As dbt writes them: every column of every row is cast and aliased.
     sql = """
     WITH fixture AS (
-        SELECT CAST('CVE-1' AS VARCHAR) AS cve_id, CAST('Acme' AS VARCHAR) AS vendor_project,
-               CAST(NULL AS VARCHAR) AS product, CAST(NULL AS DATE) AS date_added,
+        SELECT CAST('CVE-1' AS VARCHAR) AS cve_id,
+               CAST('Acme' AS VARCHAR) AS vendor_project,
+               CAST(NULL AS VARCHAR) AS product,
+               CAST(NULL AS DATE) AS date_added,
                CAST('Known' AS VARCHAR) AS known_ransomware_campaign_use,
-               CAST(NULL AS VARCHAR) AS severity, CAST(NULL AS DOUBLE) AS cvss_score
+               CAST(NULL AS VARCHAR) AS severity,
+               CAST(NULL AS FLOAT64) AS cvss_score
         UNION ALL
-        SELECT CAST('CVE-2' AS VARCHAR), CAST('Acme' AS VARCHAR), CAST(NULL AS VARCHAR),
-               CAST(NULL AS DATE), CAST('Unknown' AS VARCHAR), CAST(NULL AS VARCHAR),
-               CAST(NULL AS DOUBLE)
+        SELECT CAST('CVE-2' AS VARCHAR) AS cve_id,
+               CAST('Acme' AS VARCHAR) AS vendor_project,
+               CAST(NULL AS VARCHAR) AS product,
+               CAST(NULL AS DATE) AS date_added,
+               CAST('Unknown' AS VARCHAR) AS known_ransomware_campaign_use,
+               CAST(NULL AS VARCHAR) AS severity,
+               CAST(NULL AS FLOAT64) AS cvss_score
         UNION ALL
-        SELECT CAST('CVE-3' AS VARCHAR), CAST('Initech' AS VARCHAR), CAST(NULL AS VARCHAR),
-               CAST(NULL AS DATE), CAST('Unknown' AS VARCHAR), CAST(NULL AS VARCHAR),
-               CAST(NULL AS DOUBLE)
+        SELECT CAST('CVE-3' AS VARCHAR) AS cve_id,
+               CAST('Initech' AS VARCHAR) AS vendor_project,
+               CAST(NULL AS VARCHAR) AS product,
+               CAST(NULL AS DATE) AS date_added,
+               CAST('Unknown' AS VARCHAR) AS known_ransomware_campaign_use,
+               CAST(NULL AS VARCHAR) AS severity,
+               CAST(NULL AS FLOAT64) AS cvss_score
     ),
     actual AS (
         SELECT vendor_project, COUNT(*) AS exploited_cves,
@@ -103,9 +112,11 @@ def test_aggregate_over_typed_null_fixture_union_all(engine):
     SELECT vendor_project, exploited_cves, used_by_ransomware, 'actual' AS "actual_or_expected"
       FROM actual
     UNION ALL
-    SELECT CAST('Acme' AS VARCHAR), CAST(2 AS INTEGER), CAST(1 AS INTEGER), 'expected'
+    SELECT CAST('Acme' AS VARCHAR) AS vendor_project, CAST(2 AS INTEGER) AS exploited_cves,
+           CAST(1 AS INTEGER) AS used_by_ransomware, 'expected' AS "actual_or_expected"
     UNION ALL
-    SELECT CAST('Initech' AS VARCHAR), CAST(1 AS INTEGER), CAST(0 AS INTEGER), 'expected'
+    SELECT CAST('Initech' AS VARCHAR) AS vendor_project, CAST(1 AS INTEGER) AS exploited_cves,
+           CAST(0 AS INTEGER) AS used_by_ransomware, 'expected' AS "actual_or_expected"
     """
     result = rows(engine, sql)
     actual = sorted((v, int(n), int(r)) for v, n, r, kind in result if kind == "actual")
