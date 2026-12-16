@@ -75,6 +75,7 @@ from opteryx_catalog import OpteryxCatalog
 
 from app.catalog_resolver import resolve_workspace
 from app.catalog_resolver import resolve_workspace_settings
+from opteryx_shared_services.billing.unbilled import unbilled_workspaces
 from opteryx_shared_services.logging import get_logger
 
 from app.auth.deps import require_authentication
@@ -1693,6 +1694,11 @@ def execute_odata_query(
             # them the same query answers empty here and full through jobs.
             entitlements=entitlements or [],
             billing_account=billing_account,
+            # Which workspaces are free to read (`public`, ...) is the shared
+            # billing rule; the engine bills their scans zero. The same set
+            # flight, the worker and the jobs estimate pass, so every door
+            # and the estimate agree on what a read costs.
+            unbilled_workspaces=unbilled_workspaces(),
         )
         # Through SET, so the engine's own type and permission checks apply. The
         # binder reads it when MATCH is bound, for the row and count plans alike.
@@ -2100,6 +2106,9 @@ def translate_sql(request: Request, body: TranslateRequest) -> Dict[str, Any]:
         access_policies=get_access_policies_from_claims(claims) or [],
         entitlements=sorted(entitlements_from_claims(claims)),
         billing_account=claims.get("billing_account"),
+        # Planned, never run, so nothing is billed here; passed anyway so this
+        # session is built exactly as the row route's is.
+        unbilled_workspaces=unbilled_workspaces(),
     )
     result = translate(body.sql, session, visibility_filters=visibility_filters_for_caller(claims))
     answer = result.as_dict()

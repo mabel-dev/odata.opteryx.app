@@ -39,6 +39,7 @@ from starlette.concurrency import run_in_threadpool
 from app.auth.deps import require_authentication
 from app.auth.permissions import DATA_ADMIN_ENTITLEMENT
 from app.auth.permissions import entitlements_from_claims
+from opteryx_shared_services.billing.unbilled import unbilled_workspaces
 from opteryx_shared_services.logging import get_logger
 
 logger = get_logger()
@@ -176,6 +177,9 @@ def run_clickbench(
         # permissions capability knows nothing about.
         access_policies=[{"pattern": "benchmarks.*", "role": "reader"}],
         billing_account=claims.get("billing_account"),
+        # The shared free-to-read rule, as on every other session this service
+        # opens. `benchmarks` is not in it, so the benchmark bills as before.
+        unbilled_workspaces=unbilled_workspaces(),
     )
 
     async def generate():
