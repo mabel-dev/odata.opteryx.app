@@ -24,8 +24,6 @@ from app.routes.v4 import jobs as job_routes
 import opteryx
 from opteryx.connectors import OpteryxConnector
 from opteryx.connectors import Resolution
-from opteryx_catalog.catalog.manifest import build_parquet_manifest_entry_from_morsel
-from opteryx_catalog.catalog.manifest import encode_parquet_manifest
 from opteryx_catalog.exceptions import DatasetNotFound
 from opteryx_catalog.iops.fileio import InputFile
 
@@ -56,74 +54,59 @@ class _LocalFileIO:
             return InputFile(location, None)
 
 
-ROW_NUMBERS = "__opteryx_row_number"
-
-
 def _publish(
-    root, job_id, sql="SELECT id, name, gravity FROM $planets", parts=1, row_numbers=False,
-    **catalog_overrides,
+    root, job_id, sql="SELECT id, name, gravity FROM $planets", row_group_rows=65_536,
+    file_bytes=256 << 20, **catalog_overrides,
 ):
-    """Write `sql`'s result in the worker's result layout under root/job_id.
+    """Write `sql`'s result under root/job_id as the worker does: the engine writes the data
+    files and manifest.parquet (`query_to_parquet`), then catalog.json names the snapshot.
 
-    `row_numbers` numbers every file's rows in ROW_NUMBERS, as the worker does,
-    and names the column in catalog.json; the job's record names it too
-    (`_completed(row_number_column=ROW_NUMBERS)`).
+    `row_group_rows` and `file_bytes` are the engine's: `file_bytes=1` closes a file after
+    every row group, so a result of N rows and `row_group_rows=k` is ceil(N/k) files.
     """
-    from draken import vector_from_sequence
-    from rugo import parquet as rugo_parquet
-
-    session = opteryx.session()
-    morsels = [m for m in session.execute_to_morsels(sql) if m.num_rows]
-    combined = type(morsels[0]).combine(morsels) if len(morsels) > 1 else morsels[0]
-    size = -(-combined.num_rows // parts)
-    pieces = [combined.slice(i, size) for i in range(0, combined.num_rows, size)]
+    from opteryx.models.result_write import Chunk
+    from opteryx.models.result_write import Done
 
     prefix = os.path.join(root, job_id)
     os.makedirs(os.path.join(prefix, "data"), exist_ok=True)
-    entries = []
-    names = [n.decode("utf-8") if isinstance(n, bytes) else n for n in combined.column_names]
-    columns = [{"name": n, "type": combined.column(n).type_name} for n in names]
-    position = 0
-    for index, piece in enumerate(pieces):
-        if row_numbers:
-            numbered = piece.copy()
-            numbered.append_vector(
-                ROW_NUMBERS.encode(),
-                vector_from_sequence(range(position, position + piece.num_rows)),
-            )
-            position += piece.num_rows
-            piece = numbered
-        path = os.path.join(prefix, "data", f"part-{index:04d}.parquet")
-        data = rugo_parquet.write_parquet_fast(piece, compression="zstd")
-        with open(path, "wb") as handle:
-            handle.write(data)
-        entries.append(build_parquet_manifest_entry_from_morsel(piece, data, path, len(data)).to_dict())
+    chunks = {}
+    done = None
+    for event in opteryx.session().query_to_parquet(
+        sql,
+        os.path.join(prefix, "data", "part-{file_id:04d}.parquet"),
+        row_group_rows=row_group_rows,
+        file_bytes=file_bytes,
+    ):
+        match event:
+            case Chunk():
+                chunks.setdefault(event.file_id, bytearray()).extend(event.data)
+            case Done():
+                done = event
+    for end in done.files:
+        with open(end.path, "wb") as handle:
+            handle.write(chunks[end.file_id])
     manifest = os.path.join(prefix, "manifest.parquet")
     with open(manifest, "wb") as handle:
-        handle.write(encode_parquet_manifest(entries))
+        handle.write(done.manifest)
 
-    if row_numbers:
-        columns = columns + [{"name": ROW_NUMBERS, "type": "INT64"}]
     catalog = {
         "format-version": 1,
         "job-id": job_id,
-        "schema": {"columns": columns},
+        "schema": {"columns": [{"name": n, "type": str(t)} for n, t in done.schema]},
         "bounds-are-ordinal": True,
         "snapshot": {
             "snapshot-id": 1765000000000,
             "timestamp-ms": 1765000000000,
             "manifest-list": manifest,
             "operation-type": "append",
-            "summary": {"total-records": combined.num_rows},
+            "summary": {"total-records": done.rows},
             "read-sources": [],
         },
     }
-    if row_numbers:
-        catalog["row-number-column"] = ROW_NUMBERS
     catalog.update(catalog_overrides)
     with open(os.path.join(prefix, "catalog.json"), "w") as handle:
         handle.write(json.dumps(catalog))
-    return prefix
+    return done
 
 
 @pytest.fixture
@@ -222,7 +205,7 @@ def test_the_owner_reads_the_results_with_query_options(store, jobs):
 
 
 def test_results_across_several_files_are_read_whole(store, jobs):
-    _publish(store["root"], JOB, parts=3)
+    assert len(_publish(store["root"], JOB, row_group_rows=3, file_bytes=1).files) == 3
     jobs.docs[JOB] = _completed()
 
     response = _client().get(f"/api/v4/job/{JOB}", params={"$count": "true", "$top": "0"})
@@ -596,7 +579,10 @@ def test_ipv4_results_read_back_as_addresses(store, jobs):
 
 def test_parquet_of_a_result_in_several_morsels_has_every_row(store, jobs):
     # One file per row, so the read comes back in several morsels.
-    _publish(store["root"], JOB, sql="SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3", parts=3)
+    _publish(
+        store["root"], JOB, sql="SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3",
+        row_group_rows=1, file_bytes=1,
+    )
     jobs.docs[JOB] = _completed()
 
     for params in ({}, {"$filter": "n gt 1"}):
@@ -609,9 +595,8 @@ def test_parquet_of_a_result_in_several_morsels_has_every_row(store, jobs):
 
 # --- the job's own order ----------------------------------------------------
 
-# Enough rows for more than one row group per file (rugo writes 65,536 a group),
-# in three files: the engine reads both files and groups in parallel, so this
-# comes back out of order unless the read sorts on the row numbers.
+# Several files of several row groups each: the engine reads files and groups in
+# parallel, so this comes back out of order unless the read sorts on `$row_id`.
 _ORDERED_SQL = "SELECT g, g % 3 AS bucket FROM generate_series(1, 210000) AS g ORDER BY g DESC"
 _ORDERED_ROWS = list(range(210000, 0, -1))
 
@@ -619,8 +604,9 @@ _ORDERED_ROWS = list(range(210000, 0, -1))
 @pytest.fixture
 def ordered(store, jobs, monkeypatch):
     monkeypatch.setattr(interface, "_max_top", lambda: 300000)
-    _publish(store["root"], JOB, sql=_ORDERED_SQL, parts=3, row_numbers=True)
-    jobs.docs[JOB] = _completed(row_number_column=ROW_NUMBERS)
+    done = _publish(store["root"], JOB, sql=_ORDERED_SQL, row_group_rows=10_000, file_bytes=1_200)
+    assert len(done.files) >= 2 and all(f.row_groups >= 2 for f in done.files)
+    jobs.docs[JOB] = _completed()
 
 
 def _jsonl(response):
@@ -632,26 +618,26 @@ def test_results_come_back_in_the_jobs_order(ordered):
     for _ in range(3):
         rows = _jsonl(_client().get(f"/api/v4/job/{JOB}", params={"$format": "jsonl"}))
         assert [r["g"] for r in rows] == _ORDERED_ROWS
-    assert set(rows[0]) == {"g", "bucket"}, "the row numbers are not returned"
+    assert set(rows[0]) == {"g", "bucket"}, "$row_id is not one of the result's columns"
 
 
 @pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
-def test_no_format_returns_the_row_numbers(ordered, fmt):
+def test_no_format_returns_the_row_id(ordered, fmt):
     response = _client().get(f"/api/v4/job/{JOB}", params={"$format": fmt, "$top": "5"})
     assert response.status_code == 200, response.text[:300]
     if fmt == "parquet":
         names = _Parquet(response.content).column_names
     elif fmt == "csv":
-        names = response.text.splitlines()[0].split(",")
+        names = response.text.lstrip("\ufeff").splitlines()[0].split(",")
     else:
         names = list(response.json()["value"][0])
         assert [r["g"] for r in response.json()["value"]] == _ORDERED_ROWS[:5]
-    assert ROW_NUMBERS not in names
+    assert [n.decode() if isinstance(n, bytes) else n for n in names] == ["g", "bucket"]
 
 
 def test_pages_walk_the_result_without_an_orderby(ordered):
     seen = []
-    for skip in range(0, 210000, 70000):
+    for skip in (0, 70000, 140000, 209990):
         rows = _jsonl(
             _client().get(
                 f"/api/v4/job/{JOB}",
@@ -659,7 +645,7 @@ def test_pages_walk_the_result_without_an_orderby(ordered):
             )
         )
         seen.extend(r["g"] for r in rows)
-    assert seen == _ORDERED_ROWS
+    assert seen == _ORDERED_ROWS + _ORDERED_ROWS[209990:]
 
 
 def test_rows_an_orderby_ties_keep_the_jobs_order(ordered):
@@ -670,19 +656,17 @@ def test_rows_an_orderby_ties_keep_the_jobs_order(ordered):
     assert [r["g"] for r in rows] == expected
 
 
-def test_a_select_naming_the_row_numbers_returns_them(ordered):
-    response = _client().get(
-        f"/api/v4/job/{JOB}", params={"$select": f"g,{ROW_NUMBERS}", "$top": "3"}
-    )
+def test_a_select_naming_the_row_id_returns_it(ordered):
+    response = _client().get(f"/api/v4/job/{JOB}", params={"$select": "g,$row_id", "$top": "3"})
     assert response.status_code == 200, response.text[:300]
     assert response.json()["value"] == [
-        {"g": 210000, ROW_NUMBERS: 0},
-        {"g": 209999, ROW_NUMBERS: 1},
-        {"g": 209998, ROW_NUMBERS: 2},
+        {"g": 210000, "$row_id": 0},
+        {"g": 209999, "$row_id": 1},
+        {"g": 209998, "$row_id": 2},
     ]
 
 
-def test_an_aggregate_is_not_ordered_by_row_numbers(ordered):
+def test_an_aggregate_is_not_ordered_by_row_id(ordered):
     response = _client().get(
         f"/api/v4/job/{JOB}",
         params={"$apply": "groupby((bucket),aggregate($count as n))", "$orderby": "bucket"},
@@ -695,43 +679,27 @@ def test_an_aggregate_is_not_ordered_by_row_numbers(ordered):
     ]
 
 
-def test_a_count_only_read_does_not_name_the_row_numbers(ordered):
+def test_a_count_only_read_counts_every_row(ordered):
     response = _client().get(f"/api/v4/job/{JOB}", params={"$top": "0", "$count": "true"})
     assert response.status_code == 200, response.text[:300]
     assert response.json()["@odata.count"] == 210000
 
 
-def test_a_row_number_column_name_the_engine_could_not_parse_is_ignored():
+def test_the_result_order_is_the_row_id_last():
     from app.routes.v4.jobs import _result_order
 
-    assert _result_order({"row_number_column": "x; DROP"}, None, None, None) == (None, frozenset())
-    assert _result_order({}, "g desc", None, None) == ("g desc", frozenset())
-    assert _result_order({"row_number_column": "rn"}, "g desc, rn", None, None) == (
-        "g desc, rn", frozenset({"rn"})
-    )
-
-
-def test_pages_can_be_read_by_row_number(ordered):
-    """Studio's infinite scroll asks for the rows after the ones it has by row
-    number rather than $skip: files whose row numbers all fall below the cut
-    are skipped on their manifest statistics, where $skip reads and sorts
-    everything before the page."""
-    rows = _jsonl(
-        _client().get(
-            f"/api/v4/job/{JOB}",
-            params={"$format": "jsonl", "$top": "1000", "$filter": f"{ROW_NUMBERS} ge 140000"},
-        )
-    )
-    assert [r["g"] for r in rows] == _ORDERED_ROWS[140000:141000]
-    assert ROW_NUMBERS not in rows[0]
+    assert _result_order(None, None) == "$row_id"
+    assert _result_order("g desc", None) == "g desc, $row_id"
+    assert _result_order("$row_id desc", None) == "$row_id desc"
+    assert _result_order("bucket", "groupby((bucket))") == "bucket"
 
 
 # --- describing the results ----------------------------------------------------
 
 
 def test_the_owner_reads_the_columns_of_the_results(store, jobs):
-    _publish(store["root"], JOB, row_numbers=True)
-    jobs.docs[JOB] = _completed(row_number_column=ROW_NUMBERS)
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed()
 
     response = _client().get(f"/api/v4/job/{JOB}/$metadata")
 
@@ -740,7 +708,7 @@ def test_the_owner_reads_the_columns_of_the_results(store, jobs):
     assert 'Name="name"' in response.text
     assert 'Term="Custom.OriginalType"' in response.text
     assert 'Term="Custom.Snapshot.TotalRecords"' in response.text
-    assert ROW_NUMBERS not in response.text
+    assert "row_id" not in response.text
 
 
 def test_someone_elses_job_has_no_columns_to_read(store, jobs):

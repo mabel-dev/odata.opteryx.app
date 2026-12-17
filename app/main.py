@@ -57,12 +57,12 @@ async def lifespan(app: FastAPI):
     """
     preflight.run_startup_checks()
     # `$search` embeds its prompt in this process (opteryx-core RAG design D-10) and the
-    # stored vectors are MiniLM, so embeddings must mean MiniLM here before any query is
-    # planned. Unguarded: without the model (OPTERYX_MINILM_MODEL_DIR, set by the
+    # stored vectors are Qwen3's, so embeddings must mean Qwen3 here before any query is
+    # planned. Unguarded: without the model (OPTERYX_QWEN3_MODEL_DIR, set by the
     # Dockerfile) or onnxruntime's native library this instance does not start.
-    from opteryx.types.vectors.embedding_capability import install_minilm_capability
+    from opteryx.types.vectors.embedding_capability import load_qwen3_capability
 
-    install_minilm_capability()
+    load_qwen3_capability()
     if os.environ.get("WORKER_DIAGNOSTICS") == "1":
         # TEMPORARY - see app/worker_diagnostics.py.
         from app import worker_diagnostics

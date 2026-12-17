@@ -28,7 +28,10 @@ def _install(name, identity):
     from draken.ops.kernels._kernel_registry import lookup_kernel
     from opteryx.types.vectors.embedding_capability import register_embedding_capability
 
-    register_embedding_capability(name, 256, lookup_kernel("draken_embed")[0], identity)
+    register_embedding_capability(
+        name, 256, lookup_kernel("draken_embed")[0], identity,
+        query_kernel_ptr=lookup_kernel("draken_embed_query")[0],
+    )
 
 
 @pytest.fixture(scope="module")

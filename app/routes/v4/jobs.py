@@ -19,7 +19,6 @@ block (402) is not applied: the job was paid for when it ran.
 
 from __future__ import annotations
 
-import re
 from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
@@ -152,7 +151,7 @@ def read_job_results(
     response.headers["OData-Version"] = "4.0"
 
     claims = getattr(request.state, "claims", None) or {}
-    access = _ready_access(request, job_id, claims)
+    _ready_access(request, job_id, claims)
     identity = claims.get("identity")
 
     relation = job_store.relation_name(job_id)
@@ -166,7 +165,7 @@ def read_job_results(
         visibility_filters=None,
     )
 
-    orderby, hidden = _result_order(access.job, orderby, select, apply)
+    orderby = _result_order(orderby, apply)
 
     with job_store.authorize(job_id):
         return _serve_rows(
@@ -188,7 +187,7 @@ def read_job_results(
             search=request.query_params.get("$search"),
             match_threshold=request.query_params.get("match_threshold"),
             version_kwargs={},
-            hidden_columns=hidden,
+            row_id=True,
         )
 
 
@@ -239,15 +238,13 @@ def read_job_metadata(request: Request, job_id: str) -> Any:
     from app.routes.v4.metadata_cache import xml_response
 
     claims = getattr(request.state, "claims", None) or {}
-    access = _ready_access(request, job_id, claims)
+    _ready_access(request, job_id, claims)
     catalog = _job_catalog(job_id)
 
-    # The row-number column is the worker's bookkeeping; rows never show it.
-    hidden = access.job.get("row_number_column")
     columns = [
         c
         for c in (catalog.get("schema") or {}).get("columns") or []
-        if isinstance(c, dict) and c.get("name") and c.get("name") != hidden
+        if isinstance(c, dict) and c.get("name")
     ]
     if not columns:
         raise HTTPException(status_code=404, detail="job not found")
@@ -291,36 +288,31 @@ def read_job_metadata(request: Request, job_id: str) -> Any:
     return xml_response(xml, {"OData-Version": "4.0", "Cache-Control": "private, no-store"})
 
 
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ROW_ID = "$row_id"
 
 
-def _result_order(job: dict, orderby: Optional[str], select: Optional[str], apply: Optional[str]):
-    """The `$orderby` to run and the columns to hide, for a read of `job`'s results.
+def _result_order(orderby: Optional[str], apply: Optional[str]) -> Optional[str]:
+    """The `$orderby` to run for a read of a job's results.
 
-    Results are stored with each row's position in the result, in a column the
-    job's record names (`row_number_column`). The engine reads a result's files
-    and row groups in parallel, so without sorting on it rows come back in no
-    particular order, not the order the job's query gave them. So:
+    A result's order is its files' order in its manifest, then each file's row
+    order; the engine reads files and row groups in parallel, so rows come back
+    in that order only when sorted on `$row_id`, each row's position in it. So:
 
     - no `$orderby`: sort on it, which is the job's own order (and makes
-      `$skip` well-defined, so paging works without one);
+      `$skip` well-defined, so paging works without one; a page is read from the
+      files and row groups that hold it, not the whole result);
     - an `$orderby`: add it last, so rows the caller's order ties keep the
       job's order, and pages do not overlap;
     - `$apply`: neither; the rows it returns are new ones, with no position.
 
-    It is hidden from the response unless `$select` names it. A result stored
-    before row numbers were written has none and is read as it always was.
+    `$row_id` is never one of the result's columns: `*` leaves it out, and only
+    a `$select` naming it returns it.
     """
-    column = job.get("row_number_column")
-    if not isinstance(column, str) or not _IDENTIFIER.fullmatch(column):
-        return orderby, frozenset()
-    selected = {c.strip() for c in (select or "").split(",")}
-    hidden = frozenset() if column in selected else frozenset({column})
     if apply and apply.strip():
-        return orderby, hidden
+        return orderby
     if not (orderby and orderby.strip()):
-        return column, hidden
+        return _ROW_ID
     named = {term.strip().split()[0] for term in orderby.split(",") if term.strip()}
-    if column in named:
-        return orderby, hidden
-    return f"{orderby}, {column}", hidden
+    if _ROW_ID in named:
+        return orderby
+    return f"{orderby}, {_ROW_ID}"

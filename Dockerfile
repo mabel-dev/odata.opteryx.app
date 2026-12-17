@@ -26,6 +26,20 @@ RUN mkdir /minilm && python -c "import urllib.request; \
         07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3 /minilm/vocab.txt \
     | sha256sum -c -
 
+# Stage 1c: the Qwen3-Embedding-0.6B model, byte-identical to worker.opteryx's (same mirror,
+# same SHA-256s). `$search` embeds its prompt here, as a query, and compares it with document
+# vectors the worker made, so the model files are the embedding identity and can NEVER differ
+# from the worker's (opteryx-core docs/QWEN3_EMBEDDING_DESIGN.md §3.4).
+FROM python:3.14-slim AS qwen3
+ARG QWEN3_URL=https://storage.googleapis.com/opteryx/models/Qwen3-Embedding-0.6B/97b0c614
+RUN mkdir /qwen3 && python -c "import urllib.request; \
+[urllib.request.urlretrieve(f'${QWEN3_URL}/{f}', f'/qwen3/{f}') for f in ('model.onnx', 'model.onnx.data', 'tokenizer.json', 'README.md')]" \
+    && printf '%s  %s\n' \
+        432e901189007c4bea74d522bb94ed1ee9601a52e1237d9fc045e64c6a595879 /qwen3/model.onnx \
+        7c7569e58783ee0ad8c5fb797d7944aa4f5928af53fb4c1f626f71885af22969 /qwen3/model.onnx.data \
+        def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a /qwen3/tokenizer.json \
+    | sha256sum -c -
+
 # Stage 2: Final
 FROM python:3.14-slim
 
@@ -60,13 +74,19 @@ RUN --mount=type=secret,id=gar_token,required=true \
     UV_INDEX_OPTERYX_WHEELS_PASSWORD="$(cat /run/secrets/gar_token)" \
     uv pip install --no-cache -r pyproject.toml || \
     (echo "uv pip install failed; ensure pyproject.toml is present and valid in the build context" && exit 1)
-# onnxruntime for the MiniLM capability. opteryx-core only dlopens its native library, so
+# onnxruntime for the Qwen3 capability. opteryx-core only dlopens its native library, so
 # --no-deps keeps numpy/protobuf out; pinned exactly, as in worker.opteryx, so a rebuild cannot
 # change the runtime under the embedding identity.
 RUN uv pip install --no-cache --no-deps --python .venv/bin/python "onnxruntime==1.32.0"
+# The MiniLM model is no longer loaded; the stage goes in opteryx-core's Qwen3 step 7.
 COPY --from=minilm /minilm /opt/minilm
 ENV OPTERYX_MINILM_MODEL_DIR=/opt/minilm
-# MATCH's floor under MiniLM: measured over tarchia's facts, 0.5 drops 15% of relevant rows; ranking supplies precision.
+# The Qwen3 model, read at startup by load_qwen3_capability (app/main.py). 2.4 GB of
+# weights, held in memory for the life of the process and hashed at every start (the identity).
+COPY --from=qwen3 /qwen3 /opt/qwen3
+ENV OPTERYX_QWEN3_MODEL_DIR=/opt/qwen3
+# MATCH's floor, calibrated under MiniLM (0.5 dropped 15% of relevant rows). Not yet
+# recalibrated for Qwen3 (opteryx-core docs/QWEN3_EMBEDDING_DESIGN.md §6, step 5).
 ENV MATCH_THRESHOLD=0.3
 
 # Copy service code
