@@ -29,6 +29,7 @@ from starlette.types import Send
 # Exact paths that answer whatever the mode. Everything else is gated.
 UNGATED_PATHS = frozenset(
     {
+        "/",
         "/health",
         "/health/live",
         "/docs",
