@@ -45,6 +45,10 @@ FROZEN_ROUTES = [
     # Asked for by the owner on 2026-12-11: describes a job's columns so Explore
     # can open a job's results.
     ("GET", "/api/v4/job/{job_id}/$metadata"),
+    # Asked for by the owner on 2026-12-17: the bare service URL answers with a
+    # landing page (HTML for browsers, JSON links otherwise) instead of a 404.
+    ("GET", "/"),
+    ("HEAD", "/"),
 ]
 
 
