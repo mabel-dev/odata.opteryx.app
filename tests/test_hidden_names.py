@@ -82,3 +82,45 @@ def test_the_service_document_lists_hidden_names_when_asked(monkeypatch):
     document = _serve(monkeypatch, DATASETS, CLAIMS, {"include_hidden": "true"})
     names = {entry["name"] for entry in document["value"]}
     assert "analytics.sales._orders_rollup" in names
+
+
+def test_the_opteryx_workspace_is_hidden_from_anyone_not_an_owner_there():
+    assert is_hidden("opteryx.ops.findings")
+    assert is_hidden("opteryx.information_schema.tables")
+    assert not is_hidden("opteryx.ops.findings", frozenset({"opteryx"}))
+    # To an owner it is an ordinary workspace: `_` names are still hidden.
+    assert is_hidden("opteryx.ops._staging", frozenset({"opteryx"}))
+
+
+def test_owning_the_opteryx_workspace_is_read_from_the_policies():
+    from app.odata.hidden import owned_owner_only_workspaces
+
+    owner = [{"pattern": "opteryx.*", "role": "owner"}]
+    reader = [{"pattern": "opteryx.*", "role": "reader"}]
+    assert owned_owner_only_workspaces(owner, "tester") == {"opteryx"}
+    assert owned_owner_only_workspaces(reader, "tester") == frozenset()
+    assert owned_owner_only_workspaces([], None) == frozenset()
+
+
+OPTERYX_DATASETS = [_dataset("opteryx.ops.findings"), _dataset("analytics.sales.orders")]
+
+
+def test_the_service_document_hides_opteryx_from_a_reader(monkeypatch):
+    claims = {
+        "identity": "tester",
+        "policies": [
+            {"pattern": "analytics.*", "role": "reader"},
+            {"pattern": "opteryx.*", "role": "reader"},
+        ],
+    }
+    names = {entry["name"] for entry in _serve(monkeypatch, OPTERYX_DATASETS, claims)["value"]}
+    assert "analytics.sales.orders" in names
+    assert not any(name.startswith("opteryx.") for name in names)
+    asked = _serve(monkeypatch, OPTERYX_DATASETS, claims, {"include_hidden": "true"})
+    assert "opteryx.ops.findings" in {entry["name"] for entry in asked["value"]}
+
+
+def test_the_service_document_lists_opteryx_to_an_owner(monkeypatch):
+    claims = {"identity": "tester", "policies": [{"pattern": "opteryx.*", "role": "owner"}]}
+    names = {entry["name"] for entry in _serve(monkeypatch, OPTERYX_DATASETS, claims)["value"]}
+    assert "opteryx.ops.findings" in names

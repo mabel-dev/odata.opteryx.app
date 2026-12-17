@@ -1119,7 +1119,19 @@ def get_edmx_metadata(request: Request) -> Any:
 
     # One entry per distinct resource, in a fixed order, so the bytes below --
     # and therefore the ETag -- are a function of the content alone.
-    filtered_datasets = _ordered_datasets(drop_hidden(filtered_datasets, request))
+    # `_` names, and the whole `opteryx` workspace for a non-owner, are hidden
+    # (app.odata.hidden). The cache key's caller fingerprint covers the owner
+    # check: it varies with the caller's policies.
+    from app.auth.permissions import get_access_policies_from_claims as _policies_of
+    from app.odata.hidden import owned_owner_only_workspaces
+
+    filtered_datasets = _ordered_datasets(
+        drop_hidden(
+            filtered_datasets,
+            request,
+            owned_owner_only_workspaces(_policies_of(claims), identity),
+        )
+    )
 
     # Everything the document still needs from Firestore, in one batched read.
     facts_by_resource = _facts_for(db, filtered_datasets)

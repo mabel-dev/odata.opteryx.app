@@ -80,9 +80,9 @@ def test_data_the_caller_holds_in_their_own_right_is_not_labelled(monkeypatch):
 def test_nothing_is_labelled_when_nothing_is_published(monkeypatch):
     names = _document(
         monkeypatch,
-        [["reader", "opteryx.benchmarks.*"]],
-        [_dataset("opteryx.benchmarks.telemetry")],
+        [["reader", "public.benchmarks.*"]],
+        [_dataset("public.benchmarks.telemetry")],
         published=(),
     )
 
-    assert names["opteryx.benchmarks.telemetry"]["policy"] != PUBLISHED
+    assert names["public.benchmarks.telemetry"]["policy"] != PUBLISHED

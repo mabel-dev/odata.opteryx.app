@@ -107,13 +107,13 @@ def test_workspace_and_collection_come_from_the_path(no_soft_delete_check):
     """The whole reason tasks need their own query: neither name is in the
     document, so a listing that reads them off the document gets None.None.name
     and a `where("workspace", ...)` filter matches nothing at all."""
-    db = FakeFirestore([task_doc("opteryx", "ops", "nightly_rollup")])
+    db = FakeFirestore([task_doc("analytics", "ops", "nightly_rollup")])
 
-    tasks = sd._get_tasks(db, {"opteryx"})
+    tasks = sd._get_tasks(db, {"analytics"})
 
     assert len(tasks) == 1
-    assert tasks[0].resource == "opteryx.ops.nightly_rollup"
-    assert tasks[0].workspace == "opteryx"
+    assert tasks[0].resource == "analytics.ops.nightly_rollup"
+    assert tasks[0].workspace == "analytics"
     assert tasks[0].collection == "ops"
     assert tasks[0].name == "nightly_rollup"
     assert tasks[0].source == "Task"
@@ -125,14 +125,14 @@ def test_a_task_outside_the_requested_workspaces_is_not_returned(no_soft_delete_
     caller and another workspace's task names."""
     db = FakeFirestore(
         [
-            task_doc("opteryx", "ops", "mine"),
+            task_doc("analytics", "ops", "mine"),
             task_doc("someone_else", "ops", "theirs"),
         ]
     )
 
-    tasks = sd._get_tasks(db, {"opteryx"})
+    tasks = sd._get_tasks(db, {"analytics"})
 
-    assert [task.resource for task in tasks] == ["opteryx.ops.mine"]
+    assert [task.resource for task in tasks] == ["analytics.ops.mine"]
 
 
 def test_documents_under_a_dollar_collection_are_skipped(no_soft_delete_check):
@@ -140,20 +140,20 @@ def test_documents_under_a_dollar_collection_are_skipped(no_soft_delete_check):
     collection-group query reaches whatever is filed beneath them."""
     db = FakeFirestore(
         [
-            task_doc("opteryx", "$dropped", "tombstoned"),
-            task_doc("opteryx", "ops", "real"),
+            task_doc("analytics", "$dropped", "tombstoned"),
+            task_doc("analytics", "ops", "real"),
         ]
     )
 
-    assert [task.resource for task in sd._get_tasks(db, {"opteryx"})] == ["opteryx.ops.real"]
+    assert [task.resource for task in sd._get_tasks(db, {"analytics"})] == ["analytics.ops.real"]
 
 
 def test_a_task_reports_no_sort_order(no_soft_delete_check):
     """Nothing is stored behind a task, so there is no physical order it could
     be in -- distinct from a table that happens to be unsorted."""
-    db = FakeFirestore([task_doc("opteryx", "ops", "nightly_rollup")])
+    db = FakeFirestore([task_doc("analytics", "ops", "nightly_rollup")])
 
-    task = sd._get_tasks(db, {"opteryx"})[0]
+    task = sd._get_tasks(db, {"analytics"})[0]
 
     assert task.ordered is False
     assert task.order_by is None
@@ -179,7 +179,7 @@ def test_a_missing_index_is_reported_as_an_error_not_swallowed_quietly(
             raise FailedPrecondition("The query requires a COLLECTION_GROUP_ASC index")
 
     with caplog.at_level(logging.ERROR):
-        assert sd._get_tasks(NoIndex(), {"opteryx"}) == []
+        assert sd._get_tasks(NoIndex(), {"analytics"}) == []
 
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert errors, "a missing index must be logged at ERROR, not swallowed"
@@ -196,7 +196,7 @@ def test_a_firestore_failure_does_not_fail_the_document(no_soft_delete_check):
         def collection_group(self, name):
             raise RuntimeError("firestore is having a day")
 
-    assert sd._get_tasks(Broken(), {"opteryx"}) == []
+    assert sd._get_tasks(Broken(), {"analytics"}) == []
 
 
 # -------------------------------------------------------- get_service_document
@@ -220,30 +220,30 @@ def test_a_task_is_listed_beside_the_tables(monkeypatch):
     """One namespace, one list: a task is an EntitySet with a real url, not an
     entry a client has to know to skip."""
     table = sd.DatasetInfo(
-        resource="opteryx.ops.orders",
-        workspace="opteryx",
+        resource="analytics.ops.orders",
+        workspace="analytics",
         collection="ops",
         name="orders",
         source="Table",
     )
     result = _serve(
         monkeypatch,
-        [task_doc("opteryx", "ops", "nightly_rollup")],
-        {"identity": "tester", "policies": [{"pattern": "opteryx.ops.*", "role": "writer"}]},
+        [task_doc("analytics", "ops", "nightly_rollup")],
+        {"identity": "tester", "policies": [{"pattern": "analytics.ops.*", "role": "writer"}]},
         workspace_datasets=[table],
     )
 
     entries = {entry["name"]: entry for entry in result["value"]}
-    assert "opteryx.ops.orders" in entries
-    assert "opteryx.ops.nightly_rollup" in entries
+    assert "analytics.ops.orders" in entries
+    assert "analytics.ops.nightly_rollup" in entries
 
-    task = entries["opteryx.ops.nightly_rollup"]
+    task = entries["analytics.ops.nightly_rollup"]
     assert task["source"] == "Task"
     # A task holds no rows of its own, but it is not therefore unreadable: it
     # reads as the single row of its own definition, so it carries the same kind
     # and the same shape of url as everything else in the list.
     assert task["kind"] == "EntitySet"
-    assert task["url"] == "opteryx/ops/nightly_rollup"
+    assert task["url"] == "analytics/ops/nightly_rollup"
 
 
 def test_a_task_the_caller_cannot_read_is_not_listed(monkeypatch):
@@ -252,15 +252,15 @@ def test_a_task_the_caller_cannot_read_is_not_listed(monkeypatch):
     result = _serve(
         monkeypatch,
         [
-            task_doc("opteryx", "ops", "visible"),
-            task_doc("opteryx", "secrets", "hidden"),
+            task_doc("analytics", "ops", "visible"),
+            task_doc("analytics", "secrets", "hidden"),
         ],
-        {"identity": "tester", "policies": [{"pattern": "opteryx.ops.*", "role": "reader"}]},
+        {"identity": "tester", "policies": [{"pattern": "analytics.ops.*", "role": "reader"}]},
     )
 
     names = {entry["name"] for entry in result["value"]}
-    assert "opteryx.ops.visible" in names
-    assert "opteryx.secrets.hidden" not in names
+    assert "analytics.ops.visible" in names
+    assert "analytics.secrets.hidden" not in names
 
 
 # What every token carries: the `anonymous` reader policy on `public.*`.
@@ -354,7 +354,7 @@ def test_triggers_are_not_listed(no_soft_delete_check):
             asked.append(name)
             return super().collection_group(name)
 
-    db = RecordingFirestore([task_doc("opteryx", "ops", "nightly_rollup")])
-    sd._get_tasks(db, {"opteryx"})
+    db = RecordingFirestore([task_doc("analytics", "ops", "nightly_rollup")])
+    sd._get_tasks(db, {"analytics"})
 
     assert asked == ["tasks"]

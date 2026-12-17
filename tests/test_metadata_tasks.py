@@ -30,7 +30,7 @@ class DummyRequest:
     headers: dict = {}
 
 
-def _task(resource="opteryx.ops.nightly_rollup"):
+def _task(resource="analytics.ops.nightly_rollup"):
     workspace, collection, name = resource.split(".", 2)
     return metadata.DatasetInfo(
         resource=resource,
@@ -61,14 +61,14 @@ def _render(monkeypatch, datasets, policies):
     return ET.fromstring(body.decode()), body.decode()
 
 
-GRANT = [{"pattern": "opteryx.ops.*", "role": "writer"}]
+GRANT = [{"pattern": "analytics.ops.*", "role": "writer"}]
 
 
 def test_a_task_gets_an_entity_type(monkeypatch):
     root, _ = _render(monkeypatch, [_task()], GRANT)
 
     names = {entity.get("Name") for entity in root.iter(f"{{{NS_EDM}}}EntityType")}
-    assert "opteryx_ops_nightly_rollup" in names
+    assert "analytics_ops_nightly_rollup" in names
 
 
 def test_the_entity_type_is_the_task_definition(monkeypatch):
@@ -80,7 +80,7 @@ def test_the_entity_type_is_the_task_definition(monkeypatch):
     entity = next(
         entity
         for entity in root.iter(f"{{{NS_EDM}}}EntityType")
-        if entity.get("Name") == "opteryx_ops_nightly_rollup"
+        if entity.get("Name") == "analytics_ops_nightly_rollup"
     )
     properties = [prop.get("Name") for prop in entity.iter(f"{{{NS_EDM}}}Property")]
 
@@ -114,11 +114,11 @@ def test_a_task_costs_no_schema_read(monkeypatch):
 
     facts = metadata._facts_for(ExplodingFirestore(), [_task()])
 
-    assert facts["opteryx.ops.nightly_rollup"].columns == TASK_DEFINITION_COLUMNS
+    assert facts["analytics.ops.nightly_rollup"].columns == TASK_DEFINITION_COLUMNS
     # Nothing behind a task carries a modification time: its statement is
     # versioned in a subcollection the listing does not read, and `created-at-ms`
     # answers a different question.
-    assert facts["opteryx.ops.nightly_rollup"].last_modified_ms is None
+    assert facts["analytics.ops.nightly_rollup"].last_modified_ms is None
 
 
 def test_a_task_the_caller_cannot_read_is_not_described(monkeypatch):
@@ -126,10 +126,10 @@ def test_a_task_the_caller_cannot_read_is_not_described(monkeypatch):
     or the document discloses the name of every task beside the one granted."""
     root, _ = _render(
         monkeypatch,
-        [_task("opteryx.ops.visible"), _task("opteryx.secrets.hidden")],
+        [_task("analytics.ops.visible"), _task("analytics.secrets.hidden")],
         GRANT,
     )
 
     names = {entity.get("Name") for entity in root.iter(f"{{{NS_EDM}}}EntityType")}
-    assert "opteryx_ops_visible" in names
-    assert "opteryx_secrets_hidden" not in names
+    assert "analytics_ops_visible" in names
+    assert "analytics_secrets_hidden" not in names

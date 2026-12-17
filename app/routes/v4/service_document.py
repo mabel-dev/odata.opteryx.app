@@ -828,7 +828,8 @@ def get_service_document(
 
     Hidden names: a collection or dataset whose name starts with `_` is left out
     unless the request carries `include_hidden=true` (app.odata.hidden). It is
-    still readable by name.
+    still readable by name. So is all of the `opteryx` workspace, for a caller
+    who is not an owner there.
 
     Access control:
     - Personal workspace (personal.{identity}): owned datasets accessible only to owner
@@ -1036,9 +1037,17 @@ def get_service_document(
     # can't see.
     # Names starting with `_` are left out of the listing unless asked for
     # (`include_hidden=true`); see app.odata.hidden. Still readable by name.
+    # The `opteryx` system workspace is hidden in full, by the same rule, from
+    # anyone not an owner there.
+    from app.auth.permissions import get_access_policies_from_claims
     from app.odata.hidden import drop_hidden
+    from app.odata.hidden import owned_owner_only_workspaces
 
-    filtered_datasets = drop_hidden(filtered_datasets, request)
+    filtered_datasets = drop_hidden(
+        filtered_datasets,
+        request,
+        owned_owner_only_workspaces(get_access_policies_from_claims(claims), identity),
+    )
 
     _resolve_pending_sort_orders(db, filtered_datasets)
 
