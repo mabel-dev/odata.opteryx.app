@@ -92,6 +92,7 @@ ENV MATCH_THRESHOLD=0.3
 # Copy service code
 COPY app ./app
 COPY .well-known ./.well-known
+COPY LLM_INSTRUCTIONS.md ./LLM_INSTRUCTIONS.md
 RUN chown -R norris:norris /home/norris
 USER norris
 

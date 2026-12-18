@@ -51,6 +51,8 @@ h1{font-family:var(--display);font-weight:600;font-size:40px;line-height:1.12;le
 .route.primary{background:var(--btn);border-color:var(--btn)}
 .route.primary h2,.route.primary p,.route.primary .go{color:var(--btn-ink)}
 .route.primary:hover{filter:brightness(1.08)}
+.guides{margin:16px 0 0}
+.guides .route h2{font-size:16px}
 .clients{margin:28px 0 0;border-top:1px solid var(--line);padding-top:22px;display:flex;flex-direction:column;gap:10px}
 .clients h2{font-size:15px;font-weight:500;color:var(--ink);margin:0}
 .clients p{margin:0;font-size:15px}
@@ -89,6 +91,11 @@ footer a:hover{color:var(--teal);text-decoration:underline}
 <a class="route" href="/docs"><h2>Build against the API</h2><p>Every endpoint, with requests you can try in the browser.</p><span class="go">API reference →</span></a>
 </div>
 
+<div class="routes guides" aria-label="Query guides">
+<a class="route" href="https://docs.opteryx.app/docs/guides/querying-via-odata"><h2>OData syntax guide</h2><p>Filtering, sorting, paging, dates and aggregation with <code>$apply</code>, with examples.</p><span class="go">Read the syntax guide →</span></a>
+<a class="route" href="/LLM_INSTRUCTIONS.md"><h2>Guide for LLMs</h2><p>The rules an AI assistant needs to write correct queries for this service, in plain Markdown.</p><span class="go">Open the LLM guide →</span></a>
+</div>
+
 <div class="clients">
 <h2>Setting up an OData client?</h2>
 <p>Use this service URL. Your client will ask you to sign in with your Opteryx account.</p>
@@ -104,6 +111,8 @@ footer a:hover{color:var(--teal);text-decoration:underline}
 <footer><div class="wrap">
 <a href="https://opteryx.app">opteryx.app</a>
 <a href="https://docs.opteryx.app">Documentation</a>
+<a href="https://docs.opteryx.app/docs/guides/querying-via-odata">Syntax guide</a>
+<a href="/LLM_INSTRUCTIONS.md">LLM guide</a>
 <a href="https://status.opteryx.app">Status</a>
 <a href="/health">Service health</a>
 </div></footer>

@@ -46,3 +46,14 @@ def test_head_is_answered():
 
 def test_root_answers_in_every_platform_mode():
     assert "/" in UNGATED_PATHS
+
+
+def test_llm_guide_is_served_as_markdown():
+    response = _client().get(LINKS["llm_guide"])
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/markdown")
+    assert "$top" in response.text
+
+
+def test_llm_guide_answers_in_every_platform_mode():
+    assert LINKS["llm_guide"] in UNGATED_PATHS

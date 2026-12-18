@@ -49,6 +49,10 @@ FROZEN_ROUTES = [
     # landing page (HTML for browsers, JSON links otherwise) instead of a 404.
     ("GET", "/"),
     ("HEAD", "/"),
+    # Asked for by the owner on 2026-12-18: the landing page links the LLM query
+    # guide, so the service serves LLM_INSTRUCTIONS.md as Markdown.
+    ("GET", "/LLM_INSTRUCTIONS.md"),
+    ("HEAD", "/LLM_INSTRUCTIONS.md"),
 ]
 
 

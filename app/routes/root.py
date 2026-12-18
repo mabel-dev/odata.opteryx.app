@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 
 router = APIRouter(tags=["service"])
 
@@ -22,12 +23,18 @@ LINKS = {
     "service_document": "/api/v4",
     "api_reference": "/docs",
     "documentation": "https://docs.opteryx.app",
+    "syntax_guide": "https://docs.opteryx.app/docs/guides/querying-via-odata",
+    "llm_guide": "/LLM_INSTRUCTIONS.md",
     "health": "/health",
 }
 
 # The page is a single self-contained file: fonts, logo, CSS and the copy-button
 # script are inlined, so it loads nothing from anywhere else.
 _HTML = (Path(__file__).parent / "landing.html").read_text(encoding="utf-8")
+
+# The rules an LLM needs to write queries for this service. It lives at the repo
+# root (the Dockerfile copies it beside app/); .well-known/llms.txt points here.
+_LLM_GUIDE = Path(__file__).resolve().parents[2] / "LLM_INSTRUCTIONS.md"
 
 
 def _wants_html(request: Request) -> bool:
@@ -40,3 +47,13 @@ def root(request: Request):
     if _wants_html(request):
         return HTMLResponse(_HTML)
     return JSONResponse({"service": SERVICE_NAME, "links": LINKS})
+
+
+@router.api_route("/LLM_INSTRUCTIONS.md", methods=["GET", "HEAD"], include_in_schema=False)
+def llm_guide():
+    """Serve the LLM query guide as Markdown, readable in a browser."""
+    if not _LLM_GUIDE.is_file():
+        return Response("LLM guide not found\n", status_code=404, media_type="text/plain")
+    return Response(
+        _LLM_GUIDE.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8"
+    )

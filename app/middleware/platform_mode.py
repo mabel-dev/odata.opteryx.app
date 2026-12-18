@@ -30,6 +30,7 @@ from starlette.types import Send
 UNGATED_PATHS = frozenset(
     {
         "/",
+        "/LLM_INSTRUCTIONS.md",
         "/health",
         "/health/live",
         "/docs",
