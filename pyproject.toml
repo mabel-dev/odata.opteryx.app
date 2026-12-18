@@ -61,6 +61,9 @@ opteryx-core = { index = "opteryx-wheels" }
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+"app.routes" = ["landing.html"]
+
 [tool.pytest.ini_options]
 # Only the maintained suite: tests/manual holds developer scripts (see its
 # README) and app/vendored ships the upstream odata-query test suite -- neither

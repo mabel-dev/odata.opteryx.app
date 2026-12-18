@@ -18,8 +18,20 @@ def test_browser_gets_html_landing_page():
     response = _client().get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    for href in LINKS.values():
-        assert f'href="{href}"' in response.text
+    for name, href in LINKS.items():
+        if name == "service_document":
+            # shown as a copyable address for OData clients, not a link
+            assert f'<code id="endpoint">{href}</code>' in response.text
+        else:
+            assert f'href="{href}"' in response.text
+
+
+def test_landing_page_loads_nothing_external():
+    """Fonts, logo, CSS and JS are inlined: no src= and no stylesheet/script fetches."""
+    html = _client().get("/", headers={"Accept": "text/html"}).text
+    assert " src=" not in html
+    assert 'rel="stylesheet"' not in html
+    assert "@import" not in html
 
 
 def test_client_gets_json_links():
