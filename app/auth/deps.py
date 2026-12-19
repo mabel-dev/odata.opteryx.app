@@ -15,7 +15,8 @@ from opteryx_shared_services.logging import get_logger
 
 from app.auth.external_auth import authenticate_with_external_service
 from opteryx_shared_services.config import get_config
-from app.secret_store import load_public_key
+from app.secret_store import decode_with_public_keys
+from app.secret_store import load_public_keys
 
 # PyJWT, not python-jose: python-jose let a caller who picked `alg: HS256`
 # sign with our *public* key as the HMAC secret whenever that key was DER
@@ -41,7 +42,7 @@ def _fetch_jwks(auth_url: str, timeout: float = 2.0):
     Cached: this is up to two sequential HTTP round trips, and it sits on the
     verification path for every request whose key isn't already in the secret
     store. There are at most ~30 keys in play, so 30 slots holds the working
-    set. Matches how `secret_store.load_public_key` caches the same material.
+    set. Matches how `secret_store.load_public_keys` caches the same material.
     """
     try:
         discovery = requests.get(
@@ -174,26 +175,31 @@ def require_bearer_token(authorization: Optional[str] = Header(None)) -> Dict[st
     # Best-effort: try fetching the public key via the secret store first
     try:
         # First attempt strict date-based public load
-        pub_key = load_public_key(kid)
+        pub_keys = load_public_keys(kid)
     except (
         RuntimeError,
         gcp_exceptions.GoogleAPIError,
     ):  # pragma: no cover - best-effort fallback
-        pub_key = None
+        pub_keys = []
 
     # exp, nbf, iat, iss and aud are all verified by default; these must be present.
     options = {"require": ["exp", "iss"]}
 
     # If we got a public key from the secret store, use it directly
-    if pub_key:
+    if pub_keys:
         try:
-            claims = jwt.decode(
-                token,
-                pub_key,
-                algorithms=ALLOWED_ALGORITHMS,
-                options=options,
-                issuer=issuer,
-                audience=audience,
+            claims = decode_with_public_keys(
+                kid,
+                pub_keys,
+                lambda key: jwt.decode(
+                    token,
+                    key,
+                    algorithms=ALLOWED_ALGORITHMS,
+                    options=options,
+                    issuer=issuer,
+                    audience=audience,
+                ),
+                (jwt.InvalidSignatureError,),
             )
             # Normalize claims structure
             return _normalize_claims(claims)
