@@ -10,6 +10,7 @@ from opteryx_shared_services.logging import set_log_name
 
 from opteryx_shared_services.audit import AuditMiddleware
 from app.preflight import preflight
+from app.telemetry import instance as instance_telemetry
 from app.middleware.compression import CompressionMiddleware
 from app.middleware.cors import configure_cors
 from app.middleware.platform_mode import PlatformModeMiddleware
@@ -55,6 +56,23 @@ async def lifespan(app: FastAPI):
     something tests and tooling do, and it must not require a reachable GCP
     project. Set `HEALTH_DEPENDENCY_CHECKS=false` to run without the probes.
     """
+    # Written first, so an instance that fails to start is still seen to have
+    # started; its stop then says why. See app/telemetry.py for the reading rule.
+    instance_telemetry.started()
+    try:
+        _start_instance()
+    except BaseException as exc:
+        instance_telemetry.stopped(reason=f"startup_failed: {type(exc).__name__}")
+        raise
+    try:
+        yield
+    finally:
+        # Reached after uvicorn's graceful drain on SIGTERM (Cloud Run's
+        # scale-down), so a clean stop always writes this line.
+        instance_telemetry.stopped()
+
+
+def _start_instance() -> None:
     preflight.run_startup_checks()
     # `$search` embeds its prompt in this process (opteryx-core RAG design D-10) and the
     # stored vectors are Qwen3's, so embeddings must mean Qwen3 here before any query is
@@ -68,7 +86,6 @@ async def lifespan(app: FastAPI):
         from app import worker_diagnostics
 
         worker_diagnostics.start()
-    yield
 
 
 service = FastAPI(
@@ -91,7 +108,8 @@ service.add_middleware(PlatformModeMiddleware)
 configure_cors(service)
 
 service.add_middleware(CompressionMiddleware, quality=1, minimum_size=4096)
-service.add_middleware(AuditMiddleware)
+# Each audit record names the process that served it (app/telemetry.py).
+service.add_middleware(AuditMiddleware, extra_fields=instance_telemetry.audit_fields)
 
 # include routes
 service.include_router(routes_router)
