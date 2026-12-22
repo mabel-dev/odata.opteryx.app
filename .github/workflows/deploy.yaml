@@ -87,13 +87,20 @@ jobs:
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
 
+      - name: Qwen3 model
+        uses: ./.github/actions/qwen3-model
+
       - name: Build image
+        # --build-context replaces the Dockerfile's qwen3 stage, which would download the model.
+        # The copy on the runner is removed after, for its disk.
         # The token goes in as a BuildKit secret: never in a layer or the image's history.
         env:
           GAR_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           test "$(uname -m)" = "x86_64"
-          docker build --secret id=gar_token,env=GAR_TOKEN -t "$IMAGE:${GITHUB_SHA}" .
+          docker build --secret id=gar_token,env=GAR_TOKEN \
+            --build-context qwen3="$RUNNER_TEMP/qwen3-model" -t "$IMAGE:${GITHUB_SHA}" .
+          rm -rf "$RUNNER_TEMP/qwen3-model"
 
       - name: CVE gate
         # Before the push: an image carrying a blocked CVE never reaches the registry.

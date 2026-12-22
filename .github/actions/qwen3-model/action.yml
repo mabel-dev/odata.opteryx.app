@@ -1,0 +1,47 @@
+name: Qwen3 model
+description: >
+  Puts the Qwen3-Embedding-0.6B files in $RUNNER_TEMP/qwen3-model/qwen3, from the Actions cache
+  when it can. The bucket is billed as internet egress to a GitHub runner (2.4 GB, about 20p a
+  download), so only a cache miss reads it.
+
+runs:
+  using: composite
+  steps:
+    # The files never change (their hashes are the embedding identity), so the key names their
+    # commit. One cache serves x86_64 and arm64 runners.
+    - name: Restore
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/qwen3-model
+        key: qwen3-model-97b0c614-fp32
+
+    - name: Download
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/qwen3-model/qwen3"
+        base=https://storage.googleapis.com/opteryx/models/Qwen3-Embedding-0.6B/97b0c614
+        for f in model.onnx model.onnx.data tokenizer.json README.md; do
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qwen3-model/qwen3/$f" "$base/$f"
+        done
+
+    # The same SHA-256s as the Dockerfile's qwen3 stage, on every run, cached or not.
+    - name: Check
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP/qwen3-model/qwen3"
+        test -s README.md  # the Apache-2.0 licence, shipped in the image
+        printf '%s  %s\n' \
+          432e901189007c4bea74d522bb94ed1ee9601a52e1237d9fc045e64c6a595879 model.onnx \
+          7c7569e58783ee0ad8c5fb797d7944aa4f5928af53fb4c1f626f71885af22969 model.onnx.data \
+          def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a tokenizer.json \
+          | sha256sum -c -
+
+    # Saved here, not when the job ends, so a job that fails later still leaves the cache.
+    - name: Save
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/qwen3-model
+        key: qwen3-model-97b0c614-fp32

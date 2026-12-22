@@ -30,6 +30,7 @@ RUN mkdir /minilm && python -c "import urllib.request; \
 # same SHA-256s). `$search` embeds its prompt here, as a query, and compares it with document
 # vectors the worker made, so the model files are the embedding identity and can NEVER differ
 # from the worker's (opteryx-core docs/QWEN3_EMBEDDING_DESIGN.md §3.4).
+# CI replaces this stage, by name, with a cached copy (.github/actions/qwen3-model).
 FROM python:3.14-slim AS qwen3
 ARG QWEN3_URL=https://storage.googleapis.com/opteryx/models/Qwen3-Embedding-0.6B/97b0c614
 RUN mkdir /qwen3 && python -c "import urllib.request; \
