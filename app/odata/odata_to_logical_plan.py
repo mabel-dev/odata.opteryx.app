@@ -85,6 +85,10 @@ class ODataLogicalPlanBuilder:
         # restrict the response (OData v4.01 Part 1 §11.2.4.1).
         self._exit_columns: Optional[List[Expression]] = None
 
+        # Set by build(); see app/odata/row_order.py.
+        self._tie_break: Tuple[str, ...] = ()
+        self._row_id_columns: Optional[List[str]] = None
+
     def build(
         self,
         filter_expr: Optional[str] = None,
@@ -97,6 +101,8 @@ class ODataLogicalPlanBuilder:
         compute_expr: Optional[str] = None,
         count_only: bool = False,
         search: Optional[Tuple[str, str]] = None,
+        tie_break: Tuple[str, ...] = (),
+        row_id_columns: Optional[Tuple[str, ...]] = None,
     ) -> LogicalPlan:
         """Build a complete logical plan from OData parameters.
 
@@ -126,6 +132,10 @@ class ODataLogicalPlanBuilder:
             search: `(search column, $search text)`, or None. Restricts the
                 input rows by MATCH; absent $orderby the rows are ranked by
                 similarity, most similar first.
+            tie_break: columns to sort on after `orderby_expr`'s own, ascending
+            row_id_columns: the relation's columns, when the rows are sorted on
+                `$row_id` and a computed projection has to carry it. Both come
+                from app/odata/row_order.py.
 
         Returns:
             A LogicalPlan ready for Opteryx optimization
@@ -136,6 +146,9 @@ class ODataLogicalPlanBuilder:
         """
         # Start with a Scan node to read the table
         self.current_step_id = self._add_scan_node()
+
+        self._tie_break = tuple(tie_break)
+        self._row_id_columns = list(row_id_columns) if row_id_columns is not None else None
 
         # Apply JOINs from $expand (must come before aggregations)
         if expand_expr:
@@ -208,7 +221,7 @@ class ODataLogicalPlanBuilder:
             self.current_step_id = self._add_project_node(select_cols, orderby_expr)
 
         # Apply ORDER BY (after projection so ordered columns are available)
-        if orderby_expr:
+        if orderby_expr or (self._tie_break and not rank_search):
             self.current_step_id = self._add_order_node(orderby_expr)
 
         # Apply LIMIT and OFFSET
@@ -341,13 +354,30 @@ class ODataLogicalPlanBuilder:
         if not computed_nodes:
             return self.current_step_id
 
+        if self._row_id_columns is None:
+            carried = [Wildcard(arena=self.arena)]
+            passthrough = []
+        else:
+            # `*` leaves `$row_id` out, and the engine then cannot resolve it beside
+            # the `*`. The rows are to be sorted on it, so name the columns instead.
+            carried = [self._identifier(name) for name in self._row_id_columns]
+            passthrough = [self._identifier("$row_id")]
+            self._row_id_columns.extend(node.alias for node in computed_nodes)
+
         project_node = ProjectStep(
-            columns=[Wildcard(arena=self.arena)] + computed_nodes,
-            passthrough_columns=[],
+            columns=carried + computed_nodes,
+            passthrough_columns=passthrough,
             except_columns=[],
         )
 
         return self._add_node(project_node)
+
+    def _identifier(self, name: str) -> LogicalColumn:
+        node = LogicalColumn(
+            node_type=NodeType.IDENTIFIER, source_column=name, alias=None, arena=self.arena
+        )
+        node.query_column = name
+        return node
 
     def _add_expand_nodes(self, expand_expr: str) -> int:
         """Add Join nodes for OData $expand (navigation properties).
@@ -406,7 +436,13 @@ class ODataLogicalPlanBuilder:
             # which is what makes the resulting 400 actionable.
             raise ValueError(f"Invalid $apply expression: {apply_expr} ({e})") from e
 
-    def _add_order_node(self, orderby_expr: str) -> int:
+    def _order_terms(self, orderby_expr: Optional[str]) -> List[Tuple[str, str]]:
+        """`$orderby`'s (column, direction) terms, then the tie-break columns it does not name."""
+        terms = self.expression_parser.parse_orderby(orderby_expr) if orderby_expr else []
+        named = {name.lower() for name, _ in terms}
+        return terms + [(name, "asc") for name in self._tie_break if name.lower() not in named]
+
+    def _add_order_node(self, orderby_expr: Optional[str]) -> int:
         """Add an Order node for ORDER BY clause.
 
         Args:
@@ -416,7 +452,7 @@ class ODataLogicalPlanBuilder:
             Step ID of the order node
         """
         # Parse orderby expression using the dedicated expression parser
-        orderby_tuples = self.expression_parser.parse_orderby(orderby_expr)
+        orderby_tuples = self._order_terms(orderby_expr)
 
         # Convert to format Opteryx expects: List[Tuple[Expression, bool, bool]]
         # (expression, ascending, nulls_first)
@@ -555,9 +591,9 @@ class ODataLogicalPlanBuilder:
         # Compute passthrough_columns: columns in ORDER BY but not in SELECT
         # This allows ordering by columns that aren't in the final projection
         passthrough_columns = []
-        if orderby_expr and selected_cols_list != ["*"]:
+        if (orderby_expr or self._tie_break) and selected_cols_list != ["*"]:
             # Parse the orderby expression to extract column names
-            orderby_tuples = self.expression_parser.parse_orderby(orderby_expr)
+            orderby_tuples = self._order_terms(orderby_expr)
             for col_name, _ in orderby_tuples:
                 if col_name not in selected_column_names:
                     # This column is needed for ordering but not in projection

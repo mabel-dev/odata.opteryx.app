@@ -59,6 +59,7 @@ EXPOSE_HEADERS = [
     "X-Dataset-Source",
     "X-Dataset-LastModified",
     "X-Dataset-Snapshot-Id",
+    "X-Truncated",
 ]
 
 MAX_AGE = 3600  # Cache preflight requests for 1 hour

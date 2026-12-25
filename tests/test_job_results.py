@@ -685,15 +685,6 @@ def test_a_count_only_read_counts_every_row(ordered):
     assert response.json()["@odata.count"] == 210000
 
 
-def test_the_result_order_is_the_row_id_last():
-    from app.routes.v4.jobs import _result_order
-
-    assert _result_order(None, None) == "$row_id"
-    assert _result_order("g desc", None) == "g desc, $row_id"
-    assert _result_order("$row_id desc", None) == "$row_id desc"
-    assert _result_order("bucket", "groupby((bucket))") == "bucket"
-
-
 # --- describing the results ----------------------------------------------------
 
 

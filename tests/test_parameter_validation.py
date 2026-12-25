@@ -266,22 +266,14 @@ class TestRegressions:
         assert response.status_code != 400
 
 
-class TestSkipRequiresOrderby:
-    """Test $skip validation: non-negative, and only alongside $orderby.
+class TestSkip:
+    """Test $skip validation: non-negative. It needs no $orderby: the service sorts
+    the rows itself (see tests/test_stable_paging.py)."""
 
-    Files within a dataset are scanned in parallel, so the row order an OFFSET
-    is applied to is not stable between executions of the same query. Paging
-    without $orderby therefore repeats some rows across pages and omits others
-    entirely, which the caller cannot detect from the response.
-    """
-
-    def test_skip_without_orderby_rejected(self, client):
-        """$skip>0 without $orderby should return 400."""
+    def test_skip_without_orderby_allowed(self, client):
+        """OData v4.01 Part 1 §11.2.6.4: ordering is then the service's to impose."""
         response = client.get("/api/v4/public/demo/users?$skip=10&$top=10")
-        assert response.status_code == 400
-        data = response.json()
-        assert "error" in data
-        assert "$orderby" in data["error"]["message"]
+        assert response.status_code != 400
 
     def test_skip_with_orderby_allowed(self, client):
         """$skip>0 with $orderby should pass validation."""

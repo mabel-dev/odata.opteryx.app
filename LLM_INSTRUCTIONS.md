@@ -23,7 +23,7 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 - `$select` - Columns to return: `$select=col1,col2,col3`
 - `$orderby` - Sort: `$orderby=col1 asc, col2 desc`
 - `$top` - Rows to return, from 0 to 100000: `$top=50`. The service defaults to `100`, but always send one (rule 1).
-- `$skip` - Offset for pagination: `$skip=100`. Needs `$orderby` (or `$search`); without one it returns 400.
+- `$skip` - Offset for pagination: `$skip=100`. To read page after page, follow `@odata.nextLink` instead (rule 7).
 - `$count` - Include the number of matching rows as `@odata.count`: `$count=true`. With `$top=0` it returns the count and no rows.
 - `$compute` - Add calculated columns: `$compute=price mul quantity as Total`. The new column can be used in `$select`, `$filter` and `$orderby`. Not with `$apply`; see Transformation Pipelines.
 - `$format` - `csv`, `jsonl` or `parquet` return the rows as a file. Omit it for JSON. Without `$top`, these return up to the 100000 maximum, not 100 rows.
@@ -39,7 +39,7 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 4. **Dates/datetimes are unquoted, not strings**: `shipped_date gt 2024-01-01` or `created_at ge 2024-01-01T00:00:00Z`. Quoting a date (`shipped_date gt '2024-01-01'`) compares it as text and raises a type-mismatch error against a DATE/TIMESTAMP column. Either form works against either column type; the date-only form means midnight.
 5. **NEVER invent a date bound for a relative question**. "the last 30 days", "since yesterday", "this year" are expressed with `now()` and a duration, NOT with a literal you guessed: `created_at ge now() sub duration'P30D'`. A guessed literal is silently wrong the moment the query is re-run on another day.
 6. **Use exact column names** from schema
-7. **Page with `$orderby`**, on a column (or columns) that uniquely identifies a row. If the response has `@odata.nextLink`, there are more rows: request that link next, resolved against `https://odata.opteryx.app`, until a response has none. The link only works if the first request had `$orderby` (or `$search`). If you read only some of the rows, say so in your answer.
+7. **Page by following `@odata.nextLink`**. If the response has one, there are more rows: request that link next, exactly as given, resolved against `https://odata.opteryx.app`, until a response has none. No `$orderby` is needed: rows come in a fixed order, and every page reads the same version of the data. If a response has the header `X-Truncated: true` and no link, there are more rows but no way to order them: add `$orderby` on a column that uniquely identifies a row. If you read only some of the rows, say so in your answer.
 8. **`$expand` MUST NOT be generated**. It is not supported and returns 501. To combine datasets, use SQL through the jobs API.
 9. **Null filtering requires explicit `or x eq null`**: The `ne` operator excludes nulls (SQL 3VL semantics). Use `(age ne 21) or (age eq null)` to include nulls.
 10. **LIKE patterns are literal**: Functions like `contains()`, `startswith()`, `endswith()` do NOT treat `%` or `_` as wildcards. Example: `contains(sku, 'A_B')` matches the literal string `'A_B'`, not a pattern.

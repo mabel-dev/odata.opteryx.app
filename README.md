@@ -140,7 +140,9 @@ dataset name) returns 400.
 **Pagination note:** `@{tag}` and `@{snapshot_id}` are immutable, so paging
 (`$skip`/`$top`) through them is fully consistent. `@current` and `@previous`
 are resolved fresh on every page, so paging through them is not isolated
-against writes that land while you're paging.
+against writes that land while you're paging. Following `@odata.nextLink` is: the
+link keeps every page on the snapshot the first page read. If that snapshot expires
+part-way through, the link returns 404; start again from the first page.
 
 ### Getting Schema Information
 
@@ -380,9 +382,24 @@ Response includes:
 {
   "@odata.context": "/api/v4/$metadata#workspace_collection_dataset",
   "value": [ /* 50 rows */ ],
-  "@odata.nextLink": "/api/v4/workspace/collection/dataset?$filter=status%20eq%20%27active%27&$top=50&$skip=50"
+  "@odata.nextLink": "/api/v4/workspace/collection/dataset?$filter=status%20eq%20%27active%27&$top=50&$skip=50&$skiptoken=1797182203654"
 }
 ```
+
+Keep following it until a response has none. Treat the link as opaque: request it as
+given, and don't write a `$skiptoken` yourself.
+
+**Row order:** pages fit together whether or not you send `$orderby`. Rows it leaves
+tied, or all rows without it, are returned in a fixed order: a dataset's stored order,
+a job's own order, or an aggregation's group keys. A view or a virtual table has no
+stored order, so its rows are sorted by the columns you asked for. Two limits:
+
+- If one of those columns can't be sorted (an array, struct, interval, variant or
+  vector) and there is no `$orderby`, a truncated response has the header
+  `X-Truncated: true` and no nextLink, and `$skip` returns 400. Add an `$orderby` that
+  uniquely identifies a row, or leave the column out with `$select`.
+- `$search` without `$orderby` is ranked by similarity. Rows with exactly equal scores
+  have no fixed order between them, so they can repeat or go missing across pages.
 
 **Max `$top` value:** The maximum allowed `$top` is 25,000 rows per request
 (configurable with `ODATA_MAX_TOP`). Exceeding it returns 400.

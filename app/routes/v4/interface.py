@@ -38,6 +38,7 @@ sys.path.insert(
 import base64
 import datetime as dt
 import contextvars
+import dataclasses
 import decimal
 import hashlib
 import json
@@ -107,6 +108,7 @@ from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
 from opteryx_catalog.catalog.dataset import _stored_type_display
 from opteryx_catalog.exceptions import WorkspaceNotFound
+from app.odata import row_order
 from app.odata.virtual_datasets import PROPERTY_GRAPH_DESCRIPTION
 from app.odata.virtual_datasets import PROPERTY_GRAPH_STRUCTURE_COLUMNS
 from app.odata.virtual_datasets import TASK_DEFINITION_COLUMNS
@@ -1562,6 +1564,7 @@ def execute_odata_query(
     match_threshold: Optional[float] = None,
     output: str = "json",
     row_id: bool = False,
+    stable_order: bool = False,
 ) -> dict:
     """Execute an OData query and return results.
 
@@ -1592,6 +1595,8 @@ def execute_odata_query(
         row_id: offer `$row_id`, each row's position in the relation's stored order, on
             the session's scans (opteryx `session(row_id=True)`); a job's results are
             read in their own order by sorting on it (see app/routes/v4/jobs.py)
+        stable_order: sort the rows so that pages of this read fit together, whatever
+            `orderby_expr` leaves tied (see app/odata/row_order.py)
 
     Returns:
         dict with keys:
@@ -1601,6 +1606,8 @@ def execute_odata_query(
             - col_names: list of column names
             - total_count: total count (if requested), None otherwise
             - has_more_rows: bool indicating if result was truncated (more rows exist)
+            - stable_order: False if `stable_order` was asked for and the relation
+              cannot give one, so no later page would fit this one
             - took_ms: execution time in milliseconds
             - committed_at: epoch ms the dataset version read was committed, or None
             - snapshot_id: the snapshot id read, or None (see `_dataset_freshness`)
@@ -1623,19 +1630,32 @@ def execute_odata_query(
     # a structured representation of the query
     # When top is set, fetch top+1 internally to detect truncation
     fetch_top = top + 1 if top > 0 else top
+    has_orderby = bool(orderby_expr and orderby_expr.strip())
 
-    plan_builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
-    try:
-        logical_plan = plan_builder.build(
+    def build_plan(order):
+        builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
+        return builder, builder.build(
             filter_expr=filter_expr,
             select_cols=select_cols,
-            orderby_expr=orderby_expr,
+            orderby_expr=orderby_expr if has_orderby else None,
             top=fetch_top,
             skip=skip,
             apply_expr=apply_expr,
             compute_expr=compute_expr,
             search=search,
+            tie_break=order.tie_break,
+            row_id_columns=order.row_id_columns,
         )
+
+    # No rows, no order; and a $search without $orderby is ranked, which is its order.
+    order = row_order.RowOrder()
+    if stable_order and top > 0 and (search is None or has_orderby):
+        keys = row_order.aggregation_keys(apply_expr)
+        order = row_order.RowOrder(tie_break=(row_order.ROW_ID,) if keys is None else keys)
+    by_row_id = order.tie_break == (row_order.ROW_ID,)
+
+    try:
+        plan_builder, logical_plan = build_plan(order)
     except ValueError as e:
         logger.error(
             f"Failed to build logical plan for table {table_name}: filter={filter_expr}, select={select_cols}, orderby={orderby_expr}, error={e}"
@@ -1676,7 +1696,7 @@ def execute_odata_query(
             # flight, the worker and the jobs estimate pass, so every door
             # and the estimate agree on what a read costs.
             unbilled_workspaces=unbilled_workspaces(),
-            row_id=row_id,
+            row_id=row_id or by_row_id,
         )
         # Through SET, so the engine's own type and permission checks apply. The
         # binder reads it when MATCH is bound, for the row and count plans alike.
@@ -1686,6 +1706,18 @@ def execute_odata_query(
         return session
 
     session = make_session()
+
+    def read_columns():
+        return row_order.relation_columns(
+            make_session(), table_name, version, version_tag, visibility_filters
+        )
+
+    # A computed projection has to name the columns it carries `$row_id` beside.
+    if by_row_id and row_order.computed_names(compute_expr, apply_expr):
+        columns = read_columns()
+        if columns is not None:
+            order = dataclasses.replace(order, row_id_columns=tuple(name for name, _ in columns))
+            plan_builder, logical_plan = build_plan(order)
 
     # Step 3: Optimize the plan based on query constraints
     # This makes strategic decisions about query execution (e.g., schema+count split)
@@ -1783,16 +1815,41 @@ def execute_odata_query(
             has_more_rows = False
             row_count = 0
 
-            try:
-                value_bytes, row_count, col_names, has_more_rows = _execute_and_serialize_rows(
+            def execute(plan):
+                return _execute_and_serialize_rows(
                     session,
-                    optimized_plan,
+                    plan,
                     top,
                     fetch_top,
                     visibility_filters=visibility_filters,
                     read_telemetry=read_telemetry,
                     output=output,
                 )
+
+            try:
+                try:
+                    value_bytes, row_count, col_names, has_more_rows = execute(optimized_plan)
+                except (
+                    opteryx.exceptions.ColumnNotFoundError,
+                    opteryx.exceptions.UnsupportedSyntaxError,
+                ) as exc:
+                    # Refused while planning, before anything is read: a view, a
+                    # virtual table or an external one has no `$row_id`.
+                    if not (by_row_id and row_order.row_id_unavailable(exc)):
+                        raise
+                    parser = plan_builder.expression_parser
+                    selected = [c for c in parser.parse_select(select_cols or "") if c != "*"]
+                    order = row_order.order_by_columns(
+                        read_columns(),
+                        selected,
+                        row_order.computed_names(compute_expr, apply_expr),
+                        has_orderby,
+                    )
+                    if skip and not order.stable:
+                        raise ValueError(row_order.SKIP_NEEDS_ORDER) from None
+                    plan_builder, logical_plan = build_plan(order)
+                    read_telemetry = _new_read_telemetry()
+                    value_bytes, row_count, col_names, has_more_rows = execute(logical_plan)
             except Exception as exc:
                 logger.error(
                     f"Error executing logical plan for table {table_name} with orderby={orderby_expr}, filter={filter_expr}: {exc}"
@@ -1822,6 +1879,7 @@ def execute_odata_query(
         "col_names": col_names,
         "total_count": total_count,
         "has_more_rows": has_more_rows,
+        "stable_order": order.stable,
         "took_ms": elapsed_ms,
         "committed_at": committed_at,
         "snapshot_id": snapshot_id,
@@ -2110,7 +2168,7 @@ def translate_sql(request: Request, body: TranslateRequest) -> Dict[str, Any]:
     ),
     responses={
         200: {"description": "Query succeeded; returns rows and pagination metadata"},
-        400: {"description": f"Invalid query: malformed $filter, unsupported $top value (not 0-{_DOC_MAX_TOP}), negative $skip, $skip without $orderby, invalid $count value, invalid $apply expression, invalid $compute expression, $compute combined with $apply, OData-MaxVersion below 4.0, or a malformed @{{label}} version selector"},
+        400: {"description": f"Invalid query: malformed $filter, unsupported $top value (not 0-{_DOC_MAX_TOP}), negative $skip, $skip over rows that cannot be put in a fixed order, invalid $count value, invalid $apply expression, invalid $compute expression, $compute combined with $apply, OData-MaxVersion below 4.0, or a malformed @{{label}} version selector"},
         401: {"description": "Missing or invalid authentication (no bearer token or basic auth)"},
         403: {"description": "Forbidden: authenticated but no permission for dataset"},
         404: {"description": "Dataset not found, or the @{label} version selector names a tag/snapshot/previous version that does not exist"},
@@ -2184,7 +2242,7 @@ def read_dataset(
     skip: Optional[int] = Query(
         None,
         alias="$skip",
-        description="Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
+        description="Skip N rows for pagination (server-driven). Rows $orderby leaves tied, or all of them without it, are returned in a fixed order the service chooses, so pages fit together. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging, or follow @odata.nextLink, which also keeps every page on the same version of the data."
     ),
     orderby: Optional[str] = Query(
         None,
@@ -2320,6 +2378,9 @@ def read_dataset(
         search=search,
         match_threshold=match_threshold,
         version_kwargs=version_kwargs,
+        # A tag or a snapshot id already names one version; anything else can move
+        # between pages.
+        pin_snapshot=version_kwargs in ({}, {"version_tag": "current"}, {"version": 0}),
     )
 
 
@@ -2344,16 +2405,18 @@ def _serve_rows(
     match_threshold: Optional[str],
     version_kwargs: dict,
     row_id: bool = False,
+    pin_snapshot: bool = False,
 ) -> Response:
     """Validate a row read's query options, run it, and render the response.
 
     Shared by every route that returns rows of one relation, so they agree on
-    paging, `$skip` without `$orderby`, CSV and `@odata.nextLink`. What differs
+    paging, row order, CSV and `@odata.nextLink`. What differs
     between them is passed in: the relation, the URL its next page is at, the
     `$metadata` fragment, the download file name, who the caller is
     (`caller_fn`, asked only once the options have been validated) and the
     `$search` column (`search_column_fn`, asked only when there is a `$search`).
-    `row_id` offers `$row_id` on the relation (see `execute_odata_query`).
+    `row_id` lets the caller name `$row_id` (see `execute_odata_query`).
+    `pin_snapshot` has the next page read the version this one did.
     """
     # Parse the raw query string once, here: it is needed for duplicate detection,
     # for the $expand rejection below, and again for the @odata.nextLink further
@@ -2374,7 +2437,7 @@ def _serve_rows(
     # Parameters for which duplicates are disallowed
     duplicate_sensitive = [
         "$top", "$apply", "$count", "$select", "$orderby", "$filter", "$skip", "$compute", "$search",
-        "match_threshold",
+        "match_threshold", "$skiptoken",
     ]
     duplicates = [p for p in duplicate_sensitive if len(query_params.get(p, [])) > 1]
     if duplicates:
@@ -2414,25 +2477,23 @@ def _serve_rows(
                 detail="$skip must be zero or greater",
             )
 
-    # $skip is only well-defined over a deterministic row order, and this
-    # service cannot provide one on its own: a dataset's files are scanned in
-    # parallel, so morsel arrival order -- and therefore which rows a given
-    # OFFSET lands on -- varies between executions of the same query. Paging
-    # without $orderby returns some rows on more than one page and never
-    # returns others: walking a 5000-row dataset in five pages of 1000
-    # measures 5000 rows delivered but as few as 2999 of them distinct, and
-    # the shortfall differs run to run. Reject it rather than serve a result
-    # that looks complete and is not. A $search without $orderby is ranked by
-    # similarity, which is an order: only rows with exactly equal scores (such
-    # as identical texts) have no fixed order between them, and may page
-    # unstably -- accepted (ruled 2026-12-05); there is no row key to break ties.
-    if skip and not (orderby and orderby.strip()) and search_text is None:
+    # `$skiptoken` is this service's own, written into the links below: the snapshot
+    # the first page read. A commit or a compaction between two pages would otherwise
+    # move rows across the boundary between them.
+    if query_params.get("$skiptoken"):
+        token = query_params["$skiptoken"][0]
+        if not (pin_snapshot and token.isascii() and token.isdigit() and 0 < int(token) < 1 << 63):
+            raise HTTPException(
+                status_code=400,
+                detail="$skiptoken is not one this service issued; start again from the first page.",
+            )
+        version_kwargs = {"version": int(token)}
+
+    # The rows are sorted on `$row_id` below, which makes it a name the engine knows.
+    # It is a column only of a job's results.
+    if not row_id and row_order.names_row_id(select, orderby):
         raise HTTPException(
-            status_code=400,
-            detail=(
-                "$skip requires $orderby: paging is only well-defined over a deterministic "
-                "row order. Add $orderby on a column (or columns) that uniquely identify a row."
-            ),
+            status_code=400, detail=f"Invalid query: Column `{row_order.ROW_ID}` cannot be found."
         )
 
     # Parse count parameter (only accept "true" or "false" per OData spec)
@@ -2477,6 +2538,7 @@ def _serve_rows(
         # CSV is rendered from the JSON page; the others are written natively.
         output=output_format if output_format in ("jsonl", "parquet") else "json",
         row_id=row_id,
+        stable_order=True,
         **version_kwargs,
     )
 
@@ -2485,6 +2547,18 @@ def _serve_rows(
     col_names = result["col_names"] or []
     total_count = result["total_count"]
     has_more_rows = result.get("has_more_rows", False)
+
+    # Where the next page is, if there is one that fits this one. Without one the
+    # result is still marked truncated, in a header.
+    next_link = None
+    if has_more_rows and result.get("stable_order", True):
+        from urllib.parse import urlencode
+
+        next_params = {**query_params, "$skip": [str(int(skip or 0) + top)]}
+        if pin_snapshot and str(result.get("snapshot_id") or "").isdigit():
+            next_params["$skiptoken"] = [str(result["snapshot_id"])]
+        next_query = urlencode([(k, v) for k, vs in next_params.items() for v in vs])
+        next_link = f"{link_path}?{next_query}"
 
     # The same freshness headers the per-dataset $metadata sends (and CORS
     # already exposes), for the version these rows came from -- so a client
@@ -2507,12 +2581,8 @@ def _serve_rows(
         if has_more_rows:
             # A file has nowhere to put @odata.nextLink. Say so in a header, and
             # leave the body a clean table another tool can import.
-            from urllib.parse import urlencode
-
-            next_params = dict(query_params)
-            next_params["$skip"] = [str(int(skip or 0) + top)]
-            next_query = urlencode([(k, v) for k, vs in next_params.items() for v in vs])
-            headers["Link"] = f'<{link_path}?{next_query}>; rel="next"'
+            if next_link:
+                headers["Link"] = f'<{next_link}>; rel="next"'
             headers["X-Truncated"] = "true"
         if output_format == "csv":
             content = rows_to_csv(value_bytes, result.get("col_names") or [])
@@ -2546,41 +2616,18 @@ def _serve_rows(
     if total_count is not None:
         body_parts.append(b',"@odata.count":' + str(int(total_count)).encode("ascii"))
 
-    # Build @odata.nextLink if result was truncated.
-    #
-    # This is emitted even when the caller gave no $orderby (and no $search to
-    # rank by), in which case following it earns the "$skip requires $orderby" 400 raised above. That
-    # is deliberate: the alternative -- withholding the link -- makes a
-    # truncated page indistinguishable from the end of the data, which is the
-    # silent undercount this rule exists to eliminate. A 400 naming the missing
-    # parameter is the louder, more fixable failure.
-    if has_more_rows:
-        from urllib.parse import urlencode
-
-        # Calculate new skip value
-        current_skip = int(skip or 0)
-        new_skip = current_skip + top
-
-        # Update or add $skip parameter
-        query_params["$skip"] = [str(new_skip)]
-
-        # Reconstruct query string, preserving parameter order and handling multi-valued params
-        query_items = []
-        for key, values in query_params.items():
-            for value in values:
-                query_items.append((key, value))
-
-        # Build the nextLink URL (relative URL in the OData spec)
-        next_query = urlencode(query_items)
-        next_link = f"{link_path}?{next_query}"
+    headers = {"OData-Version": "4.0", **freshness_headers}
+    if next_link:
         body_parts.append(b',"@odata.nextLink":' + json.dumps(next_link).encode("utf-8"))
+    elif has_more_rows:
+        headers["X-Truncated"] = "true"
 
     body_parts.append(b"}")
 
     return Response(
         content=b"".join(body_parts),
         media_type="application/json",
-        headers={"OData-Version": "4.0", **freshness_headers},
+        headers=headers,
     )
 
 

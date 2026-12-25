@@ -137,7 +137,7 @@ def read_job_results(
     select: Optional[str] = Query(None, alias="$select", description="Columns to return, comma-separated."),
     orderby: Optional[str] = Query(None, alias="$orderby", description="Sort order, as on the dataset row route."),
     top: Optional[int] = Query(None, alias="$top", description="Maximum rows to return."),
-    skip: Optional[int] = Query(None, alias="$skip", description="Rows to skip."),
+    skip: Optional[int] = Query(None, alias="$skip", description="Rows to skip, as on the dataset row route."),
     count: Optional[str] = Query(None, alias="$count", description="'true' to include the total row count."),
     compute: Optional[str] = Query(None, alias="$compute", description="Computed columns, as on the dataset row route."),
     apply: Optional[str] = Query(None, alias="$apply", description="Aggregation, as on the dataset row route."),
@@ -165,8 +165,6 @@ def read_job_results(
         visibility_filters=None,
     )
 
-    orderby = _result_order(orderby, apply)
-
     with job_store.authorize(job_id):
         return _serve_rows(
             request,
@@ -187,6 +185,8 @@ def read_job_results(
             search=request.query_params.get("$search"),
             match_threshold=request.query_params.get("match_threshold"),
             version_kwargs={},
+            # A result's stored order is the job's own order, which the read is sorted
+            # back into (app/odata/row_order.py). The caller may name the position too.
             row_id=True,
         )
 
@@ -286,33 +286,3 @@ def read_job_metadata(request: Request, job_id: str) -> Any:
     )
     xml = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(edmx, encoding="unicode")
     return xml_response(xml, {"OData-Version": "4.0", "Cache-Control": "private, no-store"})
-
-
-_ROW_ID = "$row_id"
-
-
-def _result_order(orderby: Optional[str], apply: Optional[str]) -> Optional[str]:
-    """The `$orderby` to run for a read of a job's results.
-
-    A result's order is its files' order in its manifest, then each file's row
-    order; the engine reads files and row groups in parallel, so rows come back
-    in that order only when sorted on `$row_id`, each row's position in it. So:
-
-    - no `$orderby`: sort on it, which is the job's own order (and makes
-      `$skip` well-defined, so paging works without one; a page is read from the
-      files and row groups that hold it, not the whole result);
-    - an `$orderby`: add it last, so rows the caller's order ties keep the
-      job's order, and pages do not overlap;
-    - `$apply`: neither; the rows it returns are new ones, with no position.
-
-    `$row_id` is never one of the result's columns: `*` leaves it out, and only
-    a `$select` naming it returns it.
-    """
-    if apply and apply.strip():
-        return orderby
-    if not (orderby and orderby.strip()):
-        return _ROW_ID
-    named = {term.strip().split()[0] for term in orderby.split(",") if term.strip()}
-    if _ROW_ID in named:
-        return orderby
-    return f"{orderby}, {_ROW_ID}"
