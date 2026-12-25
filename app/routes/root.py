@@ -22,6 +22,8 @@ SERVICE_NAME = "Opteryx OData v4 Service"
 LINKS = {
     "service_document": "/api/v4",
     "api_reference": "/docs",
+    "openapi": "/openapi.json",
+    "api_documentation": "https://docs.opteryx.app/docs/reference/api/odata-api",
     "documentation": "https://docs.opteryx.app/docs",
     "syntax_guide": "https://docs.opteryx.app/docs/guides/querying-via-odata",
     "llm_guide": "/LLM_INSTRUCTIONS.md",
