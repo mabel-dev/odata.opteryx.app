@@ -1,27 +1,21 @@
-# Opteryx OData Service - LLM directives (machine readable)
-# Not an IETF standard; used by our tooling to find LLM guidelines
-# Last-Updated: 2026-01-20
+# Opteryx OData Service
 
-Service: Opteryx OData Service
-Base-URL: https://odata.opteryx.app/api/v4/
-Human-Instructions-Doc: /LLM_INSTRUCTIONS.md
-Repository: https://github.com/mabel-dev/odata.opteryx.app
-Contact: mabel-dev (repo maintainer)
+> Read Opteryx datasets over OData v4: filter, sort, page and aggregate with URL query options. Read-only. The `public` workspace needs no token; everything else needs a bearer token.
 
-# Rules (machine-friendly key/value)
-Mandatory-Top: true
-Top-Default: 100
-Top-Recommendation: 50
-Expand-Supported: false
-Expand-Notes: Avoid $expand and Nav/$count; ask for alternatives or permission to sample with $top=1
-Output-Format: single-line URL-encoded query string (exactly one)
-Mod-Mixed-Type-Supported: false
-Case-Sensitive-Strings: true
-Require-Schema: true
-Schema-Endpoint-Template: /api/v4/{workspace}/{collection}/{dataset}/$metadata
+Read the guide for LLMs before writing a query. This service supports only part of OData, and the guide says which part.
 
-# Short examples (URL-encoded)
-Example-Select-Top: ?$select=name%2Cnumber_of_moons&$orderby=number_of_moons%20desc&$top=1
-Example-Aggregation: ?$apply=groupby((region),aggregate(sum(sales)%20as%20Total))&$orderby=Total%20desc&$top=10
+## Guides
 
-# Guidance summary: If schema missing, ASK for schema. If user requests unsupported feature ($expand, Nav/$count), respond with a concise refusal and offer a safe alternative.
+- [Guide for LLMs](https://odata.opteryx.app/LLM_INSTRUCTIONS.md): finding datasets, the supported query options and functions, paging, aggregation and errors
+- [Querying via OData](https://docs.opteryx.app/docs/guides/querying-via-odata): the same service explained for people, with examples to run
+
+## Reference
+
+- [Service document](https://odata.opteryx.app/api/v4/): the datasets the caller can read
+- [OpenAPI spec](https://odata.opteryx.app/openapi.json)
+- [OData API reference](https://docs.opteryx.app/docs/reference/api/odata-api)
+
+## Optional
+
+- [Jobs API guide for LLMs](https://jobs.opteryx.app/LLM_INSTRUCTIONS.md): run SQL instead, for joins and anything OData cannot express
+- [Opteryx documentation index](https://docs.opteryx.app/llms.txt)

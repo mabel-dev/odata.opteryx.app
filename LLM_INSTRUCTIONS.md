@@ -2,6 +2,15 @@
 
 Base URL: `GET https://odata.opteryx.app/api/v4/{workspace}/{collection}/{dataset}?{params}`
 
+This service only reads data. To run SQL, use the jobs API: https://jobs.opteryx.app/LLM_INSTRUCTIONS.md
+
+## Before you write a query
+
+- **Authentication**: send `Authorization: Bearer <access token>`. The `public` workspace needs no token. Get a token from `https://authenticate.opteryx.app/token` with the `client_credentials` grant; it is short-lived, so get a new one on a `401`. Never put a token in the URL.
+- **Find datasets**: `GET https://odata.opteryx.app/api/v4/` lists the datasets the caller can read. Each entry's `url` is the path to query.
+- **Get the schema**: `GET .../{dataset}/$metadata` returns the column names and types as XML (do not ask for JSON). Read it before writing a query. If you cannot, ask the user for the column names.
+- **Read a job's results**: `GET https://odata.opteryx.app/api/v4/job/{execution_id}` serves the results of a jobs API query the caller submitted, with the same query options except `$search`. `409` means the job has not finished or it failed; `410` means the results have expired.
+
 `{dataset}` may end in a `@{label}` version selector to read a point in the
 dataset's history instead of its current data: `@current` (the default),
 `@previous` (the version before this one), `@{tag}` (a named snapshot),
@@ -13,25 +22,29 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 - `$filter` - Filter records: comparison (`eq`, `ne`, `gt`, `ge`, `lt`, `le`), logical (`and`, `or`, `not`), string functions (`contains()`, `startswith()`, `endswith()`), date functions (`now()`, `year()`, `date()`), type conversion (`cast(col, Edm.Int32)`), network functions (`in_subnet()`)
 - `$select` - Columns to return: `$select=col1,col2,col3`
 - `$orderby` - Sort: `$orderby=col1 asc, col2 desc`
-- `$top` - Optional (default `100`). Limit results (0-25000): `$top=50`. LLMs should include an explicit `$top` to avoid returning excessively large result sets.
-- `$skip` - Offset for pagination: `$skip=100`
-- `$count` - Include total count: `$count=true`
+- `$top` - Rows to return, from 0 to 100000: `$top=50`. The service defaults to `100`, but always send one (rule 1).
+- `$skip` - Offset for pagination: `$skip=100`. Needs `$orderby` (or `$search`); without one it returns 400.
+- `$count` - Include the number of matching rows as `@odata.count`: `$count=true`. With `$top=0` it returns the count and no rows.
+- `$compute` - Add calculated columns: `$compute=price mul quantity as Total`. The new column can be used in `$select`, `$filter` and `$orderby`. Not with `$apply`; see Transformation Pipelines.
+- `$format` - `csv`, `jsonl` or `parquet` return the rows as a file. Omit it for JSON. Without `$top`, these return up to the 100000 maximum, not 100 rows.
 - `/$count` - Path segment after the dataset (`.../dataset/$count?$filter=...`): returns only the row count as a plain-text integer. Accepts `$filter` and `$search` only; any other query option is a 400.
 - `$apply` - Aggregation: `$apply=groupby((col), aggregate(amount with sum as Total))`
 - `$search` - Search the dataset's declared search column by meaning: `$search=slow "on battery"`. Only datasets whose `$metadata` entity set has `Capabilities.SearchRestrictions` `Searchable` true. Words and quoted phrases only (no `AND`/`OR`/`NOT`/parentheses); results come most similar first unless `$orderby` is given. Add `match_threshold=0.2` (0 to 1) for looser matches when few rows come back. Not with `$apply`.
 
 ## Key Rules
 
-1. **MANDATORY — `$top` MUST be provided**. Use integer 1–25000. If the user does not supply `$top`, choose a conservative default (e.g., `$top=50`).
+1. **MANDATORY — `$top` MUST be provided**. Use an integer from 1 to 100000, or 0 to get only a count. If the user does not supply `$top`, choose a conservative default (e.g., `$top=50`).
 2. **String values are case-sensitive**: `vendor eq 'Oracle'` ≠ `vendor eq 'oracle'`
 3. **Quote strings, not numbers**: `status eq 'active'` and `age gt 21`
 4. **Dates/datetimes are unquoted, not strings**: `shipped_date gt 2024-01-01` or `created_at ge 2024-01-01T00:00:00Z`. Quoting a date (`shipped_date gt '2024-01-01'`) compares it as text and raises a type-mismatch error against a DATE/TIMESTAMP column. Either form works against either column type; the date-only form means midnight.
 5. **NEVER invent a date bound for a relative question**. "the last 30 days", "since yesterday", "this year" are expressed with `now()` and a duration, NOT with a literal you guessed: `created_at ge now() sub duration'P30D'`. A guessed literal is silently wrong the moment the query is re-run on another day.
 6. **Use exact column names** from schema
-7. **Use `$orderby` with pagination** for consistent results
-8. **`$expand` MUST NOT be generated**.
+7. **Page with `$orderby`**, on a column (or columns) that uniquely identifies a row. If the response has `@odata.nextLink`, there are more rows: request that link next, resolved against `https://odata.opteryx.app`, until a response has none. The link only works if the first request had `$orderby` (or `$search`). If you read only some of the rows, say so in your answer.
+8. **`$expand` MUST NOT be generated**. It is not supported and returns 501. To combine datasets, use SQL through the jobs API.
 9. **Null filtering requires explicit `or x eq null`**: The `ne` operator excludes nulls (SQL 3VL semantics). Use `(age ne 21) or (age eq null)` to include nulls.
 10. **LIKE patterns are literal**: Functions like `contains()`, `startswith()`, `endswith()` do NOT treat `%` or `_` as wildcards. Example: `contains(sku, 'A_B')` matches the literal string `'A_B'`, not a pattern.
+11. **Escape a quote by doubling it**: `name eq 'O''Brien'`.
+12. **Send each query option once**. A repeated option returns 400.
 
 ## Common Patterns
 
@@ -60,7 +73,7 @@ $apply=groupby((region,product), aggregate(sales with sum as Total, price with a
 $apply=groupby((product), aggregate(revenue with sum as Revenue))&$orderby=Revenue desc&$top=5
 ```
 
-OUTPUT FORMAT (REQUIRED)
+## Output Format (required when asked for a query string)
 
 When asked to GENERATE a query string, output EXACTLY one URL-encoded query string on a single line and nothing else. Example:
 ```
@@ -70,7 +83,9 @@ When asked to GENERATE a query string, output EXACTLY one URL-encoded query stri
 Supported functions you may use directly (in `$filter` expressions):
 - Comparison: `eq`, `ne`, `gt`, `ge`, `lt`, `le`
 - Logical: `and`, `or`, `not`
-- String funcs: `contains()`, `startswith()`, `endswith()`, `tolower()`, `toupper()`, `indexof()`, `substring()`, `length()`
+- Lists: `in`, e.g. `name in ('Mars','Venus')`
+- Arithmetic: `add`, `sub`, `mul`, `div`, `mod`
+- String funcs: `contains()`, `startswith()`, `endswith()`, `tolower()`, `toupper()`, `indexof()`, `substring()`, `length()`, `concat()`, `trim()`. `matchesPattern()` is NOT supported.
 - Date/time funcs:
   - `now()` — current UTC instant, no arguments. Evaluated once per query.
   - `now() sub duration'P30D'` / `now() add duration'PT12H'` — relative windows. The duration is an ISO-8601 literal: `P<n>D` days, `P<n>M` months, `P<n>Y` years, `PT<n>H` hours, `PT<n>M` minutes, `PT<n>S` seconds. `P1Y`/`P1M` are calendar-aware, not 365.25/30.44 days.
@@ -107,7 +122,21 @@ Example: `$apply=groupby((region), aggregate(revenue with sum as Total, $count a
 `$apply` transformations chain with `/` and are applied left to right:
 `$apply=filter(status eq 'active')/groupby((region), aggregate($count as Count))`
 
+To group by a calculated value, calculate it inside `$apply`:
+`$apply=compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))`
+
 A `groupby` may omit `aggregate(...)`, which deduplicates on the grouping columns.
 
 There is no distinct-count aggregate. Deduplicate first, then count:
 `$apply=groupby((domain,client))/groupby((domain), aggregate($count as DeviceCount))`
+
+## Errors
+
+The body is `{"error": {"code": ..., "message": ...}}`. An empty `value` list with a `200` means the query ran and matched nothing.
+
+- `400` - the query is wrong. `message` says why; fix that and try again.
+- `401` - the token is missing, invalid or expired. Get a new one.
+- `403` - the user may not read this dataset. Stop and tell them.
+- `404` - no such dataset, tag or previous version. Check the path against the service document.
+- `501` - the option is not supported. Write the query another way.
+- `503` - the dataset could not be read, or the platform is in maintenance. Try again later.

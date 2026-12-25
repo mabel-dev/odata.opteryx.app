@@ -57,3 +57,14 @@ def test_llm_guide_is_served_as_markdown():
 
 def test_llm_guide_answers_in_every_platform_mode():
     assert LINKS["llm_guide"] in UNGATED_PATHS
+
+
+def test_llms_txt_is_served_and_points_at_the_guide():
+    response = _client().get("/.well-known/llms.txt")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert f"https://odata.opteryx.app{LINKS['llm_guide']}" in response.text
+
+
+def test_llms_txt_answers_in_every_platform_mode():
+    assert "/.well-known/llms.txt" in UNGATED_PATHS

@@ -37,6 +37,7 @@ _HTML = (Path(__file__).parent / "landing.html").read_text(encoding="utf-8")
 # The rules an LLM needs to write queries for this service. It lives at the repo
 # root (the Dockerfile copies it beside app/); .well-known/llms.txt points here.
 _LLM_GUIDE = Path(__file__).resolve().parents[2] / "LLM_INSTRUCTIONS.md"
+_LLMS_TXT = Path(__file__).resolve().parents[2] / ".well-known" / "llms.txt"
 
 
 def _wants_html(request: Request) -> bool:
@@ -59,3 +60,11 @@ def llm_guide():
     return Response(
         _LLM_GUIDE.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8"
     )
+
+
+@router.api_route("/.well-known/llms.txt", methods=["GET", "HEAD"], include_in_schema=False)
+def llms_txt():
+    """Serve the index LLM tools look for, which points at the guide."""
+    if not _LLMS_TXT.is_file():
+        return Response("llms.txt not found\n", status_code=404, media_type="text/plain")
+    return Response(_LLMS_TXT.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")

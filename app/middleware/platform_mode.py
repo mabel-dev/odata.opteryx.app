@@ -31,6 +31,7 @@ UNGATED_PATHS = frozenset(
     {
         "/",
         "/LLM_INSTRUCTIONS.md",
+        "/.well-known/llms.txt",
         "/health",
         "/health/live",
         "/docs",

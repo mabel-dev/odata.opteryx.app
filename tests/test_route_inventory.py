@@ -53,6 +53,10 @@ FROZEN_ROUTES = [
     # guide, so the service serves LLM_INSTRUCTIONS.md as Markdown.
     ("GET", "/LLM_INSTRUCTIONS.md"),
     ("HEAD", "/LLM_INSTRUCTIONS.md"),
+    # Asked for by the owner on 2026-12-25: .well-known/llms.txt shipped in the
+    # image but answered 404.
+    ("GET", "/.well-known/llms.txt"),
+    ("HEAD", "/.well-known/llms.txt"),
 ]
 
 
