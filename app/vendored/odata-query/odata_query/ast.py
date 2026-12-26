@@ -895,51 +895,31 @@ class Call(_Node):
                 )
             return Comparison(value="IPContainedBy", left=ip_node, right=cidr_node, arena=arena)
 
-        # Helper function to escape LIKE metacharacters
-        def escape_like_literal(s: str, escape_char: str = "\\") -> str:
-            """Escape SQL LIKE metacharacters in a literal string.
+        # The search text matches literally, but the engine's LIKE has no escape
+        # character, so text holding `%` or `_` cannot become a LIKE pattern.
+        if func_name in ("contains", "startswith", "endswith") and len(arg_nodes) == 2:
+            col_node, text_node = arg_nodes
+            if text_node.node_type == NodeType.LITERAL:
+                text = _literal_text(text_node.value)
+                if "%" not in text and "_" not in text:
+                    # The LIKE that SQL would spell, which $translate compares against
+                    pattern = {
+                        "contains": f"%{text}%",
+                        "startswith": f"{text}%",
+                        "endswith": f"%{text}",
+                    }[func_name]
+                    like = Literal(value=pattern.encode("utf-8"), type=text_node.type, arena=arena)
+                    return Comparison(value="Like", left=col_node, right=like, arena=arena)
+                if func_name == "startswith":
+                    return Function(value="_STARTS_WITH", parameters=arg_nodes, arena=arena)
+                if func_name == "endswith":
+                    return Function(value="_ENDS_WITH", parameters=arg_nodes, arena=arena)
+                # contains(field, 'a_b') → POSITION('a_b' IN field) > 0
+                from opteryx.types.logical_type import INT64
 
-            Escapes the escape character first to avoid double-escaping, then
-            escapes % and _ so they match literally in LIKE patterns.
-            """
-            s = str(s)
-            # Escape the escape character first
-            s = s.replace(escape_char, escape_char + escape_char)
-            # Escape wildcards
-            s = s.replace("%", escape_char + "%")
-            s = s.replace("_", escape_char + "_")
-            return s
-
-        # Convert startswith, endswith, contains to LIKE operators
-        if func_name == "startswith" and len(arg_nodes) == 2:
-            # startswith(field, 'value') → field LIKE 'value%'
-            col_node = arg_nodes[0]
-            pattern = arg_nodes[1]
-            # Escape metacharacters and append '%' to the pattern literal
-            if pattern.node_type == NodeType.LITERAL:
-                escaped_value = escape_like_literal(_literal_text(pattern.value))
-                new_pattern = Literal(value=(escaped_value + "%").encode("utf-8"), type=pattern.type, arena=arena)
-                return Comparison(value="Like", left=col_node, right=new_pattern, arena=arena)
-
-        elif func_name == "endswith" and len(arg_nodes) == 2:
-            # endswith(field, 'value') → field LIKE '%value'
-            col_node = arg_nodes[0]
-            pattern = arg_nodes[1]
-            # Escape metacharacters and prepend '%' to the pattern literal
-            if pattern.node_type == NodeType.LITERAL:
-                escaped_value = escape_like_literal(_literal_text(pattern.value))
-                new_pattern = Literal(value=("%" + escaped_value).encode("utf-8"), type=pattern.type, arena=arena)
-                return Comparison(value="Like", left=col_node, right=new_pattern, arena=arena)
-
-        elif func_name == "contains" and len(arg_nodes) == 2:
-            # contains(field, 'value') → field LIKE '%value%'
-            col_node = arg_nodes[0]
-            pattern = arg_nodes[1]
-            # Escape metacharacters and wrap pattern with '%' on both sides
-            if pattern.node_type == NodeType.LITERAL:
-                escaped_value = escape_like_literal(_literal_text(pattern.value))
-                new_pattern = Literal(value=("%" + escaped_value + "%").encode("utf-8"), type=pattern.type, arena=arena)
-                return Comparison(value="Like", left=col_node, right=new_pattern, arena=arena)
+                position = Function(value="POSITION", parameters=[text_node, col_node], arena=arena)
+                zero = Literal(value=0, type=INT64, arena=arena)
+                return Comparison(value="Gt", left=position, right=zero, arena=arena)
 
         # For all other functions, create a function call node
         # Map OData function names to SQL/Opteryx function names

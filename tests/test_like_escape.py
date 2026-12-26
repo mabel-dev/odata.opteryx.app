@@ -1,99 +1,103 @@
-#!/usr/bin/env python3
-"""Test LIKE metacharacter escaping in string functions."""
+"""`contains`, `startswith` and `endswith` match their text literally.
 
-import sys
+The engine's LIKE has no escape character. The service used to backslash-escape
+`_`, `%` and `\\` into a LIKE pattern, so those filters silently returned the wrong
+rows, and the old tests checked only that the backslash was there. These run the
+query and compare the rows with Python's own string methods.
+"""
+
 import os
+import shutil
+import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.odata.expression_parser import ODataExpressionParser
-from opteryx.expression import NodeType
+import opteryx
+import pytest
+from opteryx.connectors import DiskConnector
+from opteryx.constants import ResultType
+from rugo.parquet import write_parquet
+
+from app.odata.odata_to_logical_plan import build_logical_plan
+
+opteryx.register_workspace("testdata", DiskConnector)
+
+ROWS = [
+    "a_b", "axb", "a%b", "ab", "a\\b", "a\\_b", "a\\%b", "a\\\\b",
+    "xx_yy", "é_b", "100%", "_lead", "trail_", "", "it's_x", None,
+]  # fmt: skip
+
+TEXTS = ["a_b", "_", "%", "\\", "a%b", "a\\b", "a\\_b", "é_", "it's_", "b", "a", ""]
+
+MATCHES = {
+    "contains": lambda value, text: text in value,
+    "startswith": str.startswith,
+    "endswith": str.endswith,
+}
 
 
-def test_escape_percent_in_contains():
-    """Test that % is escaped in contains()."""
-    parser = ODataExpressionParser()
-    node = parser.parse_filter("contains(name, 'sale%')")
-
-    # Check that the pattern contains escaped %
-    pattern = node.right.value.decode("utf-8")
-    assert "\\%" in pattern, f"Expected escaped %, got: {pattern}"
-    print(f"✓ contains(name, 'sale%') → pattern: {pattern}")
-
-
-def test_escape_underscore_in_startswith():
-    """Test that _ is escaped in startswith()."""
-    parser = ODataExpressionParser()
-    node = parser.parse_filter("startswith(code, 'A_B')")
-
-    # Check that the pattern contains escaped _
-    pattern = node.right.value.decode("utf-8")
-    assert "\\_" in pattern, f"Expected escaped _, got: {pattern}"
-    print(f"✓ startswith(code, 'A_B') → pattern: {pattern}")
-
-
-def test_escape_backslash_in_endswith():
-    """Test that backslash is escaped in endswith()."""
-    parser = ODataExpressionParser()
-    # Test with a path-like string that has a backslash
-    node = parser.parse_filter("endswith(path, 'file')")
-
-    pattern = node.right.value.decode("utf-8")
-    assert "%file" in pattern, f"Expected %file, got: {pattern}"
-    print(f"✓ endswith(path, 'file') → pattern: {pattern}")
-
-
-def test_combined_escaping():
-    """Test escaping multiple metacharacters."""
-    parser = ODataExpressionParser()
-    node = parser.parse_filter("contains(sku, '100%_sale')")
-
-    pattern = node.right.value.decode("utf-8")
-    assert "\\%" in pattern, f"Expected escaped %, got: {pattern}"
-    assert "\\_" in pattern, f"Expected escaped _, got: {pattern}"
-    print(f"✓ contains(sku, '100%_sale') → pattern: {pattern}")
-
-
-def test_empty_in():
-    """Test that empty IN () returns a constant false when it can be parsed.
-
-    Note: The OData grammar currently doesn't support empty IN() lists, but
-    this test verifies that if it did, our implementation would convert it
-    to a constant-false literal instead of col = false.
-    """
-    # Skip this test for now - the parser doesn't support empty IN()
-    # This would be handled if the grammar is updated to allow it
-    print("⊘ Skipped empty IN() test (parser doesn't support empty lists)")
-
-
-def test_normal_contains_unchanged():
-    """Test that normal contains without special chars is unchanged."""
-    parser = ODataExpressionParser()
-    node = parser.parse_filter("contains(name, 'John')")
-
-    # Should match the literal string
-    pattern = node.right.value.decode("utf-8")
-    assert "%John%" in pattern, f"Expected %John%, got: {pattern}"
-    print(f"✓ contains(name, 'John') → pattern: {pattern}")
-
-
-if __name__ == "__main__":
-    print("Testing LIKE metacharacter escaping...")
-    print("=" * 60)
-
+@pytest.fixture(scope="module", params=["VARCHAR", "NVARCHAR"])
+def dataset(request):
+    repo_root = Path(__file__).resolve().parent.parent
+    previous_cwd = Path.cwd()
+    os.chdir(repo_root)
+    name = f"_tmp_odata_literal_text_{request.param.lower()}"
+    directory = repo_root / "testdata" / name
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    tuples = ", ".join(
+        "({}, {})".format("NULL" if s is None else "'" + s.replace("'", "''") + "'", n)
+        for n, s in enumerate(ROWS)
+    )
+    sql = f"SELECT CAST(a AS {request.param}) AS s, n FROM (VALUES {tuples}) AS v(a, n)"
+    morsel = next(iter(opteryx.session().execute_to_morsels(sql)))
+    morsel.materialize()
+    (directory / "part-0.parquet").write_bytes(write_parquet(morsel))
     try:
-        test_escape_percent_in_contains()
-        test_escape_underscore_in_startswith()
-        test_escape_backslash_in_endswith()
-        test_combined_escaping()
-        test_empty_in()
-        test_normal_contains_unchanged()
+        yield f"testdata.{name}"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        os.chdir(previous_cwd)
 
-        print("=" * 60)
-        print("✓ All tests passed!")
-    except Exception as e:
-        print(f"✗ Test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+
+def _odata_rows(dataset_name, filter_expr):
+    plan = build_logical_plan(
+        table_name=dataset_name,
+        filter_expr=filter_expr,
+        select_cols=None,
+        orderby_expr=None,
+        top=None,
+        skip=None,
+    )
+    session = opteryx.session()
+    results, result_type = session.execute_logical_plan(plan, connection=session)
+    assert result_type == ResultType.TABULAR
+    values = []
+    for morsel in results:
+        morsel.materialize()
+        values.extend(morsel.column(b"n").to_pylist())
+    return sorted(values)
+
+
+@pytest.mark.parametrize("negated", [False, True], ids=["plain", "not"])
+@pytest.mark.parametrize("text", TEXTS)
+@pytest.mark.parametrize("function", MATCHES)
+def test_text_matches_literally(dataset, function, text, negated):
+    quoted = text.replace("'", "''")
+    filter_expr = f"{'not ' if negated else ''}{function}(s, '{quoted}')"
+    # A NULL value satisfies neither the filter nor its negation.
+    expected = [
+        n
+        for n, value in enumerate(ROWS)
+        if value is not None and MATCHES[function](value, text) != negated
+    ]
+    assert _odata_rows(dataset, filter_expr) == expected
+
+
+def test_function_wrapped_column(dataset):
+    assert _odata_rows(dataset, "startswith(toupper(s), 'A_')") == [0]
+
+
+def test_combined_filters(dataset):
+    assert _odata_rows(dataset, "contains(s, 'a_b') or endswith(s, '%')") == [0, 10]
