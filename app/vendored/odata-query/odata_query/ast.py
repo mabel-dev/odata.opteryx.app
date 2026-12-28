@@ -17,6 +17,25 @@ def _literal_text(value) -> str:
     return str(value)
 
 
+_REGEX_SPECIAL = re.compile(r"[\\.^$|?*+()\[\]{}]")
+
+
+def _case_folded_operand(node, text: str):
+    """`x` when `node` is LOWER(x) and `text` is lower case, or UPPER(x) and upper.
+
+    Then matching `text` in `node` is matching it in `x` ignoring case. None when
+    `node` isn't a case fold, or the text's case means it has to be kept."""
+    from opteryx.expression import NodeType
+
+    if node.node_type != NodeType.FUNCTION or len(node.parameters or ()) != 1:
+        return None
+    if (node.value == "LOWER" and text == text.lower()) or (
+        node.value == "UPPER" and text == text.upper()
+    ):
+        return node.parameters[0]
+    return None
+
+
 def try_parse_iso(value):
     """Try to parse a string/bytes value as ISO datetime.
 
@@ -901,6 +920,11 @@ class Call(_Node):
             col_node, text_node = arg_nodes
             if text_node.node_type == NodeType.LITERAL:
                 text = _literal_text(text_node.value)
+                # tolower(col) searched for lower-case text (or toupper for upper) is
+                # a case-insensitive match on col itself. Each function call in an OR
+                # counts towards the engine's limit of 16 lazy-evaluation guards, so a
+                # search across 18 columns was refused; a comparison doesn't count.
+                folded = _case_folded_operand(col_node, text)
                 if "%" not in text and "_" not in text:
                     # The LIKE that SQL would spell, which $translate compares against
                     pattern = {
@@ -909,17 +933,23 @@ class Call(_Node):
                         "endswith": f"%{text}",
                     }[func_name]
                     like = Literal(value=pattern.encode("utf-8"), type=text_node.type, arena=arena)
-                    return Comparison(value="Like", left=col_node, right=like, arena=arena)
+                    return Comparison(
+                        value="Like" if folded is None else "ILike",
+                        left=col_node if folded is None else folded,
+                        right=like,
+                        arena=arena,
+                    )
                 if func_name == "startswith":
                     return Function(value="_STARTS_WITH", parameters=arg_nodes, arena=arena)
                 if func_name == "endswith":
                     return Function(value="_ENDS_WITH", parameters=arg_nodes, arena=arena)
-                # contains(field, 'a_b') → POSITION('a_b' IN field) > 0
-                from opteryx.types.logical_type import INT64
-
-                position = Function(value="POSITION", parameters=[text_node, col_node], arena=arena)
-                zero = Literal(value=0, type=INT64, arena=arena)
-                return Comparison(value="Gt", left=position, right=zero, arena=arena)
+                # contains(field, 'a_b') -> field RLIKE 'a_b', regex characters escaped.
+                # The engine's (?i) is ASCII-only, so other text keeps its tolower().
+                regex = _REGEX_SPECIAL.sub(r"\\\g<0>", text)
+                if folded is not None and text.isascii():
+                    col_node, regex = folded, f"(?i){regex}"
+                rlike = Literal(value=regex.encode("utf-8"), type=text_node.type, arena=arena)
+                return Comparison(value="RLike", left=col_node, right=rlike, arena=arena)
 
         # For all other functions, create a function call node
         # Map OData function names to SQL/Opteryx function names
