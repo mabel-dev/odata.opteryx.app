@@ -1061,6 +1061,10 @@ class Call(_Node):
                         "startswith": f"{text}%",
                         "endswith": f"%{text}",
                     }[func_name]
+                    if pattern == "%":
+                        # The engine reads LIKE '%' as IS NOT NULL, so a `not` around it
+                        # would match the null rows. '%%' means the same and is left alone.
+                        pattern = "%%"
                     like = Literal(value=pattern.encode("utf-8"), type=text_node.type, arena=arena)
                     return Comparison(
                         value="Like" if folded is None else "ILike",
