@@ -383,5 +383,16 @@ def test_parse_underscore_identifiers():
     assert groupby.aggregate.expressions[0].alias == "satellite_count"
 
 
+@pytest.mark.parametrize("text", ["a)b", "a(b", "it''s)", ")('", "/x"])
+def test_parens_inside_a_string_are_text(text):
+    literal = "'" + text.replace("''", "'").replace("'", "''") + "'"
+    pipeline = parse_apply(f"filter(name eq {literal})/compute(concat(name, {literal}) as x)/groupby((x))")
+
+    keep, compute, group = pipeline.transformations
+    assert keep.filter_expr == f"name eq {literal}"
+    assert compute.compute_expr == f"concat(name, {literal}) as x"
+    assert group.properties == ["x"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

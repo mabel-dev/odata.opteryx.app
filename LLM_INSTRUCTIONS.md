@@ -19,7 +19,7 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 
 ## Query Parameters
 
-- `$filter` - Filter records: comparison (`eq`, `ne`, `gt`, `ge`, `lt`, `le`), logical (`and`, `or`, `not`), string functions (`contains()`, `startswith()`, `endswith()`), date functions (`now()`, `year()`, `date()`), type conversion (`cast(col, Edm.Int32)`), network functions (`in_subnet()`)
+- `$filter` - Filter records: comparison (`eq`, `ne`, `gt`, `ge`, `lt`, `le`), logical (`and`, `or`, `not`), string functions (`contains()`, `startswith()`, `endswith()`), date functions (`now()`, `year()`, `date()`), type conversion (`cast(col, Edm.Int32)`), network functions (`in_subnet()`), values inside JSON (`json_value()`)
 - `$select` - Columns to return: `$select=col1,col2,col3`
 - `$orderby` - Sort: `$orderby=col1 asc, col2 desc`
 - `$top` - Rows to return, from 0 to 100000: `$top=50`. The service defaults to `100`, but always send one (rule 1).
@@ -96,6 +96,13 @@ Supported functions you may use directly (in `$filter` expressions):
   - Prefer a range over a component function when both express the question: `created_at ge 2024-01-01 and created_at lt 2025-01-01` can use file statistics to skip data, `year(created_at) eq 2024` cannot.
 - Type funcs: `cast(col, Edm.Type)` — convert before comparing, e.g. `cast(code, Edm.Int32) gt 10` when a number is stored as text. Targets: `Edm.String`, `Edm.Boolean`, `Edm.Byte`, `Edm.SByte`, `Edm.Int16`, `Edm.Int32`, `Edm.Int64`, `Edm.Single`, `Edm.Double`, `Edm.Decimal`, `Edm.Date`, `Edm.DateTimeOffset`. The type name is unquoted. A value that does not convert becomes null rather than an error. `Edm.TimeOfDay`, `Edm.Duration`, `Edm.Binary`, `Edm.Guid`, the one-argument `cast(Edm.Type)` and `isof()` are NOT supported. Do NOT cast to fix a quoted literal: `shipped_date gt 2024-01-15`, not `cast(shipped_date, Edm.String) gt '2024-01-15'`.
 - Network funcs: `in_subnet(ip_column, 'cidr')` — IPv4 CIDR containment, e.g. `in_subnet(src_addr, '192.168.4.0/24')`. The column must be IPv4-typed. There is NO `<<=` operator: OData does not have one, and using it is a parse error.
+- JSON funcs: `json_value(column, 'path')` — reads one value out of JSON held in a text or JSON column, e.g. `json_value(details, '$.request.status') eq 'failed'`. An Opteryx extension, not standard OData.
+  - Path: starts with `$`, then `.key`, `[n]` (from 0) or `["quoted-key"]`: `'$.hops[0].ip'`, `'$["commit-sha"]'`. No wildcards or negative positions (400).
+  - The result is ALWAYS text. Quote what you compare it with, or cast it: `cast(json_value(details, '$.bytes'), Edm.Int64) gt 1000`. `json_value(details, '$.bytes') gt 1000` is a 400.
+  - A missing key, a JSON null, a null column and text that isn't JSON all give null.
+  - To sort or group by it, name it first: `$compute=json_value(details, '$.status') as Status&$orderby=Status`, or see Transformation Pipelines. `$orderby=json_value(...)` and `groupby((json_value(...)))` are 400s.
+  - It reads and parses the whole column, and file statistics cannot skip data for it. Add a filter on an ordinary column (a date, say) when there is one. Prefer it to `contains()` on JSON text, which also matches the same characters in other keys.
+  - There is NO `->`, `->>`, `json_extract()` or `json_query()` in OData.
 
 (Aggregates are only used in `$apply` expressions, see Aggregation Functions below.)
 
@@ -124,6 +131,7 @@ Example: `$apply=groupby((region), aggregate(revenue with sum as Total, $count a
 
 To group by a calculated value, calculate it inside `$apply`:
 `$apply=compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))`
+`$apply=compute(json_value(details, '$.status') as Status)/groupby((Status), aggregate($count as Count))`
 
 A `groupby` may omit `aggregate(...)`, which deduplicates on the grouping columns.
 

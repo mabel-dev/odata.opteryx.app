@@ -105,7 +105,7 @@ def infer_return_type(node: ast.Call) -> Optional[Type[ast._Node]]:
     ):
         return ast.Float
 
-    if func in ("tolower", "toupper", "trim"):
+    if func in ("tolower", "toupper", "trim", "json_value"):
         return ast.String
 
     if func == "date":

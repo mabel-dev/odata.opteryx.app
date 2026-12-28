@@ -537,6 +537,12 @@ class _Emitter:
             if edm is None:
                 raise Untranslatable("cast", f"OData can't cast to {target}.")
             return f"cast({self.expr(e.left)}, {edm})"
+        if kind == "ExtractionOperator" and e.value in ("Arrow", "LongArrow"):
+            raise Untranslatable(
+                "json",
+                "OData's json_value gives null for text that isn't JSON, where -> and ->> fail; "
+                "write the OData filter yourself with json_value, or save the query as a view.",
+            )
         raise Untranslatable("expression", "This query uses an expression OData can't write.")
 
 

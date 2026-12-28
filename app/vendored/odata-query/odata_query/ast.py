@@ -505,6 +505,38 @@ class In(_Comparator):
     pass
 
 
+def _refuse_uncast_json_value(node: _Node, other: _Node) -> None:
+    """Refuse json_value() against a number, boolean or date, saying what cast to write.
+
+    json_value() returns text, so the engine refuses this too, but its message shows
+    the SQL json_value() becomes, which the caller never wrote.
+    """
+    if not (isinstance(node, Call) and node.func.name == "json_value"):
+        return
+    if isinstance(other, List):
+        other = other.val[0]
+    edm_type = {
+        Integer: "Edm.Int64",
+        Float: "Edm.Double",
+        Boolean: "Edm.Boolean",
+        Date: "Edm.Date",
+        DateTime: "Edm.DateTimeOffset",
+    }.get(type(other))
+    if edm_type is None:
+        return
+
+    from .exceptions import JsonPathException
+
+    call = "json_value(...)"
+    if isinstance(node.args[0], Identifier) and isinstance(node.args[1], String):
+        path = node.args[1].val.replace("'", "''")
+        call = f"json_value({node.args[0].full_name()}, '{path}')"
+    raise JsonPathException(
+        f"json_value() returns text, so it cannot be compared with `{other.val}` as it is. "
+        f"Cast it first: `cast({call}, {edm_type})`."
+    )
+
+
 @dataclass(frozen=True)
 class Compare(_Node):
     comparator: _Comparator
@@ -512,6 +544,9 @@ class Compare(_Node):
     right: _Node
 
     def to_opteryx_node(self, arena):
+        _refuse_uncast_json_value(self.left, self.right)
+        _refuse_uncast_json_value(self.right, self.left)
+
         from opteryx.expression import NodeType
         from opteryx.compiled.structures.expressions import Comparison
         from opteryx.compiled.structures.expressions import Literal
@@ -737,6 +772,53 @@ def _cast_target(type_arg: "_Node") -> str:
     )
 
 
+# One hop of a json_value() path: `.key`, `[0]`, `['any key']` or `["any key"]`.
+# Inside a quoted key a backslash escapes a quote or another backslash.
+_JSON_PATH_HOP = re.compile(
+    r"""\.(?P<name>[^\W\d]\w*)
+      | \[(?P<index>0|[1-9][0-9]*)\]
+      | \['(?P<single>(?:[^'\\]|\\['"\\])*)'\]
+      | \["(?P<double>(?:[^"\\]|\\['"\\])*)"\]""",
+    re.VERBOSE,
+)
+_JSON_PATH_ESCAPE = re.compile(r"\\(.)")
+
+
+def _json_pointer(path: str) -> str:
+    """The RFC 6901 pointer for a json_value() path, or raise naming the bad part.
+
+    `$.hops[0]['commit-sha']` -> `/hops/0/commit-sha`. Opteryx's `->>` reads its
+    operand as a path of its own, in which `a.b` is two hops, unless it starts with
+    `/`: then it is a pointer, whose only syntax is the `/` and `~` escaped here. So
+    whatever a key holds, it reaches the engine as that key and nothing else.
+    """
+    from .exceptions import JsonPathException
+
+    def refuse(problem: str):
+        raise JsonPathException(
+            f"Invalid json_value() path `{path}`: {problem}. Write a path like `$.node`, "
+            '`$.hops[0].ip` or `$["commit-sha"]`.'
+        )
+
+    if not path.startswith("$"):
+        refuse("it must start with `$`")
+    if path == "$":
+        refuse("it must name a key or an array index after `$`")
+
+    pointer = ""
+    position = 1
+    while position < len(path):
+        hop = _JSON_PATH_HOP.match(path, position)
+        if hop is None:
+            refuse(f"cannot read `{path[position:]}` at character {position + 1}")
+        key = hop[hop.lastgroup]
+        if hop.lastgroup in ("single", "double"):
+            key = _JSON_PATH_ESCAPE.sub(r"\1", key)
+        pointer += "/" + key.replace("~", "~0").replace("/", "~1")
+        position = hop.end()
+    return pointer
+
+
 @dataclass(frozen=True)
 class Call(_Node):
     func: Identifier
@@ -785,6 +867,53 @@ class Call(_Node):
             # that DataError surfaced as a 500.
             return Cast(
                 left=self.args[0].to_opteryx_node(arena), value=f"TRY_{target}", parameters=parameters, arena=arena
+            )
+
+        # json_value(column, '$.path') ->
+        #     (CASE WHEN column IS JSON THEN CAST(column AS VARCHAR) END) ->> '/path'
+        #
+        # `->>` fails the whole query on the first row that is not JSON, so those rows
+        # are made null before it reads them. The CASE has to be around the column, not
+        # around the extraction: the engine merges two extractions from one column into
+        # one step that runs ahead of the expression holding them, CASE included.
+        #
+        # The CAST is for VARIANT columns, which CASE cannot return; on a text column it
+        # does nothing.
+        if func_name == "json_value":
+            from opteryx.compiled.structures.expressions import Case
+            from opteryx.compiled.structures.expressions import ExtractionOperator
+            from opteryx.compiled.structures.expressions import UnaryOperator
+            from opteryx.types.logical_type import VARCHAR
+
+            from .exceptions import JsonPathException
+
+            column, path = self.args
+            if not isinstance(column, Identifier):
+                raise JsonPathException(
+                    "The first argument to json_value() must be a column name, "
+                    "e.g. json_value(labels, '$.node')."
+                )
+            if not isinstance(path, String):
+                raise JsonPathException(
+                    "The second argument to json_value() must be a quoted path, "
+                    "e.g. json_value(labels, '$.node')."
+                )
+            pointer = _json_pointer(path.val).encode("utf-8")
+            document = Case(
+                conditions=[
+                    UnaryOperator(value="IsJsonValue", centre=column.to_opteryx_node(arena), arena=arena)
+                ],
+                results=[
+                    Cast(left=column.to_opteryx_node(arena), value="VARCHAR", parameters=None, arena=arena)
+                ],
+                else_result=None,
+                arena=arena,
+            )
+            return ExtractionOperator(
+                value="LongArrow",
+                left=document,
+                right=Literal(value=pointer, type=VARCHAR, arena=arena),
+                arena=arena,
             )
 
         # Convert arguments to Opteryx nodes

@@ -226,6 +226,42 @@ $filter=tolower(name) eq tolower('earth')&$top=10
 **Network Functions:**
 - `in_subnet(field, 'cidr')` - IPv4 CIDR containment, e.g. `in_subnet(src_addr, '192.168.4.0/24')`. `field` must be an IPv4-typed column. This is an Opteryx extension, not part of the OData v4 spec; OData has no containment operator, and PostgreSQL's `<<=` is not valid OData syntax.
 
+**JSON Functions:**
+- `json_value(column, 'path')` - reads one value out of JSON held in a text or JSON (`VARIANT`) column, as text, e.g. `json_value(details, '$.request.status') eq 'failed'`. This is an Opteryx extension, not part of the OData v4 spec.
+
+| Path | Reads |
+|------|-------|
+| `'$.node'` | the key `node` |
+| `'$.hops[0].ip'` | `ip` in the first item of the array `hops` |
+| `'$["commit-sha"]'` | a key that isn't a plain name |
+
+Every path starts at `$` and names at least one key or position. Wildcards,
+negative positions and anything else outside those three forms return 400.
+In a quoted key, a backslash escapes a quote or a backslash. Single quotes work
+too, but have to be doubled inside an OData string: `'$[''commit-sha'']'`.
+
+The result is always text. Compare it as another type by casting it:
+`cast(json_value(details, '$.bytes'), Edm.Int64) gt 1000`. Comparing it with an
+unquoted number returns 400. A path that ends at an object or array returns its
+JSON text.
+
+A missing key, a JSON `null`, a null column and text that isn't JSON all give
+`null`, so one bad row doesn't fail the query.
+
+It works in `$filter`, in `$compute`, and in `filter` and `compute` inside
+`$apply`. `$orderby` and `groupby` take names, not functions, so give the value a
+name first:
+
+```
+$compute=json_value(details, '$.status') as Status&$orderby=Status
+$apply=compute(json_value(details, '$.status') as Status)/groupby((Status), aggregate($count as Count))
+```
+
+`json_value` reads and parses the whole column, and file statistics can't skip
+data for it. Where an ordinary column can narrow the rows, filter on that as well.
+One `$filter` can join up to 17 `json_value` conditions on different paths; more
+return 400.
+
 **Type Functions:**
 - `cast(field, Edm.Type)` - converts a value to another type before comparing it, e.g. `cast(code, Edm.Int32) gt 10` on a numeric code stored as text, or `cast(price, Edm.String) eq '9.75'`. Supported targets: `Edm.String`, `Edm.Boolean`, `Edm.Byte`, `Edm.SByte`, `Edm.Int16`, `Edm.Int32`, `Edm.Int64`, `Edm.Single`, `Edm.Double`, `Edm.Decimal`, `Edm.Date`, `Edm.DateTimeOffset`. `Edm.Decimal` casts to 18 digits with 6 after the point. A value that does not convert becomes `null`, as the OData standard defines it, rather than failing the query; `cast(code, Edm.Int32) eq null` finds them.
 

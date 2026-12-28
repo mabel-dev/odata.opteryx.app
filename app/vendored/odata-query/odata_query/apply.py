@@ -308,11 +308,17 @@ class ApplyParser:
         self._skip_whitespace()
         self._consume_char("(")
 
-        # Find matching closing paren (handle nested parens)
+        # Find matching closing paren (handle nested parens). A paren inside a string
+        # literal is text; a doubled quote closes and reopens the literal.
         start = self.pos
         paren_count = 1
+        in_string = False
         while self.pos < len(self.expr) and paren_count > 0:
-            if self.expr[self.pos] == "(":
+            if self.expr[self.pos] == "'":
+                in_string = not in_string
+            elif in_string:
+                pass
+            elif self.expr[self.pos] == "(":
                 paren_count += 1
             elif self.expr[self.pos] == ")":
                 paren_count -= 1

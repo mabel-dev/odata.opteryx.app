@@ -99,6 +99,7 @@ REFUSED = [
     ("SELECT mass * 2 FROM $planets", "unnamed_expression"),
     ("SELECT COUNT(DISTINCT name) AS c FROM $planets", "aggregate"),
     ("SELECT name FROM $planets WHERE CAST(id AS VARCHAR) = '3'", "cast"),
+    ("SELECT name FROM $planets WHERE name->'a'->>'b' = 'x'", "json"),
     ("WITH x AS (SELECT * FROM $planets) SELECT name FROM x", "subquery"),
     ("SELECT name FROM $planets LIMIT 2 OFFSET 2", "offset"),
     ("SELECT nam FROM $planets", "invalid"),

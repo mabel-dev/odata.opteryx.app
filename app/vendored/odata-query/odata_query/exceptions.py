@@ -126,6 +126,18 @@ class CastTargetException(FunctionCallException):
         super().__init__(message)
 
 
+class JsonPathException(FunctionCallException):
+    """
+    Thrown when json_value() is given something other than a column and a path
+    it can read. The message is written in full by the caller, because it says
+    where in the path the problem is.
+    """
+
+    def __init__(self, message: str):
+        self.function_name = "json_value"
+        super().__init__(message)
+
+
 class ArgumentTypeException(FunctionCallException):
     """
     Thrown when a function is called with argument of the wrong type.

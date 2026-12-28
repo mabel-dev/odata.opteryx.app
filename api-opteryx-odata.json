@@ -212,10 +212,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Rows to skip.",
+              "description": "Rows to skip, as on the dataset row route.",
               "title": "$Skip"
             },
-            "description": "Rows to skip."
+            "description": "Rows to skip, as on the dataset row route."
           },
           {
             "name": "$count",
@@ -303,6 +303,70 @@
           },
           "503": {
             "description": "The job's record could not be read"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "BasicAuth": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v4/job/{job_id}/$metadata": {
+      "get": {
+        "tags": [
+          "OData v4"
+        ],
+        "summary": "Describe a job's results",
+        "description": "The OData `$metadata` (EDMX) document for the results of a job you submitted: each column's type, and the number of rows. Free: it reads the result's description, not its rows. Same access and status codes as the rows route.",
+        "operationId": "read_job_metadata_api_v4_job__job_id___metadata_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "EDMX metadata document returned as XML",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Job Metadata Api V4 Job  Job Id   Metadata Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication"
+          },
+          "404": {
+            "description": "No such job, or not one you submitted"
+          },
+          "409": {
+            "description": "The job has not finished, or it finished without results"
+          },
+          "410": {
+            "description": "The job's results are past their retention and have been deleted"
           },
           "422": {
             "description": "Validation Error",
@@ -424,11 +488,11 @@
                   "type": "null"
                 }
               ],
-              "description": "OData $filter expression for row filtering. Operators: eq (equal), ne (not equal), lt/le/gt/ge (comparison), and/or/not (logical), contains/startswith/endswith (string), in_subnet (IPv4 CIDR containment). Case-sensitive. in_subnet(ip_column, 'cidr') is an Opteryx extension for IPv4-typed columns, e.g. in_subnet(src_addr, '192.168.4.0/24'); the PostgreSQL <<= operator is not valid OData syntax. Example: vendor eq 'Oracle' and price gt 100. Date/datetime literals must be unquoted per the OData v4 spec, e.g. shipped_date gt 2024-01-01 — a quoted date is compared as a string and raises a type-mismatch error. Type conversion: cast(field, Edm.Type) converts a value before comparing it, e.g. cast(code, Edm.Int32) gt 10 on a number stored as text. Supported targets: Edm.String, Edm.Boolean, Edm.Byte, Edm.SByte, Edm.Int16, Edm.Int32, Edm.Int64, Edm.Single, Edm.Double, Edm.Decimal, Edm.Date, Edm.DateTimeOffset; a value that does not convert becomes null rather than failing the query. Other targets, the one-argument cast(Edm.Type) form and isof() are rejected. Date and time functions: now() (the query's wall clock, evaluated once per query so every row sees the same instant), year(), month(), day(), hour(), minute(), second() (each returns the named component of a date or timestamp as an integer, e.g. year(shipped_date) eq 2024), and date() (narrows a timestamp to its date part, e.g. date(created_at) eq 2024-01-01). The OData functions time(), mindatetime() and maxdatetime() are not implemented and are rejected with a message naming what to write instead. Rolling windows: combine now() with an ISO 8601 duration literal using add or sub, e.g. published_at ge now() sub duration'P30D' for the last 30 days. The duration syntax is duration'PnYnMnDTnHnMnS', optionally signed, e.g. duration'P1Y', duration'P18M', duration'PT12H', duration'-P7D'. Year and month durations are calendar-aware — duration'P1Y' means one calendar year and duration'P1M' one calendar month, so their length depends on the date they are applied to — while day, hour, minute and second durations are fixed spans (duration'P30D' is always exactly 30 × 24 hours).",
-              "x-docs-summary": "Row filter, e.g. `vendor eq 'Oracle' and price gt 100`. Comparison (`eq`, `ne`, `lt`, `le`, `gt`, `ge`), logical (`and`, `or`, `not`) and string (`contains`, `startswith`, `endswith`) operators, plus `cast()`, date functions, `now()` with durations for rolling windows, and the Opteryx extension `in_subnet(src_addr, '192.168.4.0/24')` for IPv4 columns. Case-sensitive; date literals are unquoted (`shipped_date gt 2024-01-01`). See [Querying via OData](/docs/guides/querying-via-odata#querying-a-dataset) for the full syntax.",
+              "description": "OData $filter expression for row filtering. Operators: eq (equal), ne (not equal), lt/le/gt/ge (comparison), and/or/not (logical), contains/startswith/endswith (string), in_subnet (IPv4 CIDR containment). Case-sensitive. in_subnet(ip_column, 'cidr') is an Opteryx extension for IPv4-typed columns, e.g. in_subnet(src_addr, '192.168.4.0/24'); the PostgreSQL <<= operator is not valid OData syntax. json_value(column, 'path') is an Opteryx extension, not standard OData: it reads one value out of JSON held in a text or JSON column and returns it as text, e.g. json_value(details, '$.request.status') eq 'failed'. Paths start at $ and use .key, [n] (from 0) and [\"quoted-key\"]; wildcards are rejected. To compare as a number or date, cast it: cast(json_value(details, '$.bytes'), Edm.Int64) gt 1000. A missing key, a JSON null, a null column and text that is not JSON all give null. It reads and parses the whole column and file statistics cannot skip data for it, so add a filter on an ordinary column where there is one. Example: vendor eq 'Oracle' and price gt 100. Date/datetime literals must be unquoted per the OData v4 spec, e.g. shipped_date gt 2024-01-01 — a quoted date is compared as a string and raises a type-mismatch error. Type conversion: cast(field, Edm.Type) converts a value before comparing it, e.g. cast(code, Edm.Int32) gt 10 on a number stored as text. Supported targets: Edm.String, Edm.Boolean, Edm.Byte, Edm.SByte, Edm.Int16, Edm.Int32, Edm.Int64, Edm.Single, Edm.Double, Edm.Decimal, Edm.Date, Edm.DateTimeOffset; a value that does not convert becomes null rather than failing the query. Other targets, the one-argument cast(Edm.Type) form and isof() are rejected. Date and time functions: now() (the query's wall clock, evaluated once per query so every row sees the same instant), year(), month(), day(), hour(), minute(), second() (each returns the named component of a date or timestamp as an integer, e.g. year(shipped_date) eq 2024), and date() (narrows a timestamp to its date part, e.g. date(created_at) eq 2024-01-01). The OData functions time(), mindatetime() and maxdatetime() are not implemented and are rejected with a message naming what to write instead. Rolling windows: combine now() with an ISO 8601 duration literal using add or sub, e.g. published_at ge now() sub duration'P30D' for the last 30 days. The duration syntax is duration'PnYnMnDTnHnMnS', optionally signed, e.g. duration'P1Y', duration'P18M', duration'PT12H', duration'-P7D'. Year and month durations are calendar-aware — duration'P1Y' means one calendar year and duration'P1M' one calendar month, so their length depends on the date they are applied to — while day, hour, minute and second durations are fixed spans (duration'P30D' is always exactly 30 × 24 hours).",
+              "x-docs-summary": "Row filter, e.g. `vendor eq 'Oracle' and price gt 100`. Comparison (`eq`, `ne`, `lt`, `le`, `gt`, `ge`), logical (`and`, `or`, `not`) and string (`contains`, `startswith`, `endswith`) operators, plus `cast()`, date functions, `now()` with durations for rolling windows, and the Opteryx extensions `in_subnet(src_addr, '192.168.4.0/24')` for IPv4 columns and `json_value(details, '$.request.status')` for JSON held in a column. Case-sensitive; date literals are unquoted (`shipped_date gt 2024-01-01`). See [Querying via OData](/docs/guides/querying-via-odata#querying-a-dataset) for the full syntax.",
               "title": "$Filter"
             },
-            "description": "OData $filter expression for row filtering. Operators: eq (equal), ne (not equal), lt/le/gt/ge (comparison), and/or/not (logical), contains/startswith/endswith (string), in_subnet (IPv4 CIDR containment). Case-sensitive. in_subnet(ip_column, 'cidr') is an Opteryx extension for IPv4-typed columns, e.g. in_subnet(src_addr, '192.168.4.0/24'); the PostgreSQL <<= operator is not valid OData syntax. Example: vendor eq 'Oracle' and price gt 100. Date/datetime literals must be unquoted per the OData v4 spec, e.g. shipped_date gt 2024-01-01 — a quoted date is compared as a string and raises a type-mismatch error. Type conversion: cast(field, Edm.Type) converts a value before comparing it, e.g. cast(code, Edm.Int32) gt 10 on a number stored as text. Supported targets: Edm.String, Edm.Boolean, Edm.Byte, Edm.SByte, Edm.Int16, Edm.Int32, Edm.Int64, Edm.Single, Edm.Double, Edm.Decimal, Edm.Date, Edm.DateTimeOffset; a value that does not convert becomes null rather than failing the query. Other targets, the one-argument cast(Edm.Type) form and isof() are rejected. Date and time functions: now() (the query's wall clock, evaluated once per query so every row sees the same instant), year(), month(), day(), hour(), minute(), second() (each returns the named component of a date or timestamp as an integer, e.g. year(shipped_date) eq 2024), and date() (narrows a timestamp to its date part, e.g. date(created_at) eq 2024-01-01). The OData functions time(), mindatetime() and maxdatetime() are not implemented and are rejected with a message naming what to write instead. Rolling windows: combine now() with an ISO 8601 duration literal using add or sub, e.g. published_at ge now() sub duration'P30D' for the last 30 days. The duration syntax is duration'PnYnMnDTnHnMnS', optionally signed, e.g. duration'P1Y', duration'P18M', duration'PT12H', duration'-P7D'. Year and month durations are calendar-aware — duration'P1Y' means one calendar year and duration'P1M' one calendar month, so their length depends on the date they are applied to — while day, hour, minute and second durations are fixed spans (duration'P30D' is always exactly 30 × 24 hours)."
+            "description": "OData $filter expression for row filtering. Operators: eq (equal), ne (not equal), lt/le/gt/ge (comparison), and/or/not (logical), contains/startswith/endswith (string), in_subnet (IPv4 CIDR containment). Case-sensitive. in_subnet(ip_column, 'cidr') is an Opteryx extension for IPv4-typed columns, e.g. in_subnet(src_addr, '192.168.4.0/24'); the PostgreSQL <<= operator is not valid OData syntax. json_value(column, 'path') is an Opteryx extension, not standard OData: it reads one value out of JSON held in a text or JSON column and returns it as text, e.g. json_value(details, '$.request.status') eq 'failed'. Paths start at $ and use .key, [n] (from 0) and [\"quoted-key\"]; wildcards are rejected. To compare as a number or date, cast it: cast(json_value(details, '$.bytes'), Edm.Int64) gt 1000. A missing key, a JSON null, a null column and text that is not JSON all give null. It reads and parses the whole column and file statistics cannot skip data for it, so add a filter on an ordinary column where there is one. Example: vendor eq 'Oracle' and price gt 100. Date/datetime literals must be unquoted per the OData v4 spec, e.g. shipped_date gt 2024-01-01 — a quoted date is compared as a string and raises a type-mismatch error. Type conversion: cast(field, Edm.Type) converts a value before comparing it, e.g. cast(code, Edm.Int32) gt 10 on a number stored as text. Supported targets: Edm.String, Edm.Boolean, Edm.Byte, Edm.SByte, Edm.Int16, Edm.Int32, Edm.Int64, Edm.Single, Edm.Double, Edm.Decimal, Edm.Date, Edm.DateTimeOffset; a value that does not convert becomes null rather than failing the query. Other targets, the one-argument cast(Edm.Type) form and isof() are rejected. Date and time functions: now() (the query's wall clock, evaluated once per query so every row sees the same instant), year(), month(), day(), hour(), minute(), second() (each returns the named component of a date or timestamp as an integer, e.g. year(shipped_date) eq 2024), and date() (narrows a timestamp to its date part, e.g. date(created_at) eq 2024-01-01). The OData functions time(), mindatetime() and maxdatetime() are not implemented and are rejected with a message naming what to write instead. Rolling windows: combine now() with an ISO 8601 duration literal using add or sub, e.g. published_at ge now() sub duration'P30D' for the last 30 days. The duration syntax is duration'PnYnMnDTnHnMnS', optionally signed, e.g. duration'P1Y', duration'P18M', duration'PT12H', duration'-P7D'. Year and month durations are calendar-aware — duration'P1Y' means one calendar year and duration'P1M' one calendar month, so their length depends on the date they are applied to — while day, hour, minute and second durations are fixed spans (duration'P30D' is always exactly 30 × 24 hours)."
           },
           {
             "name": "$top",
@@ -461,10 +525,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging.",
+              "description": "Skip N rows for pagination (server-driven). Rows $orderby leaves tied, or all of them without it, are returned in a fixed order the service chooses, so pages fit together. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging, or follow @odata.nextLink, which also keeps every page on the same version of the data.",
               "title": "$Skip"
             },
-            "description": "Skip N rows for pagination (server-driven). Requires $orderby, or $search (which ranks the rows): without a deterministic row order, paging duplicates some rows and drops others. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging."
+            "description": "Skip N rows for pagination (server-driven). Rows $orderby leaves tied, or all of them without it, are returned in a fixed order the service chooses, so pages fit together. Example: &$orderby=id asc&$skip=100 to fetch rows 101+. Combine with $top for paging, or follow @odata.nextLink, which also keeps every page on the same version of the data."
           },
           {
             "name": "$orderby",
@@ -588,11 +652,11 @@
                   "type": "null"
                 }
               ],
-              "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count)).",
+              "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count)). The same goes for a value inside JSON: compute(json_value(details, '$.status') as Status)/groupby((Status), aggregate($count as Count)).",
               "x-docs-summary": "Server-side aggregation, e.g. `groupby((vendor), aggregate(amount with sum as Total, $count as Count))`. Aggregates are `$count as Alias` or `col with <method> as Alias`, where `<method>` is `sum`, `average`, `min` or `max`. Chain steps with `/`, e.g. `filter(price gt 1)/groupby((vendor), aggregate($count as N))`. To group by a derived value, `compute` it first: `compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))`. See [Aggregating with `$apply`](/docs/guides/querying-via-odata#aggregating-with-apply).",
               "title": "$Apply"
             },
-            "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))."
+            "description": "Data aggregation: groupby((col), aggregate(amount with sum as Total, $count as Count)). Aggregates are written as '$count as Alias' or 'col with <method> as Alias', where <method> is one of sum, average, min, max -- that list is exhaustive, and function-call forms such as sum(amount) are not accepted. Transformations chain with '/', e.g. filter(x gt 1)/groupby((col), aggregate($count as Count)); a groupby with no aggregate deduplicates, so a distinct count is groupby((a,b))/groupby((a), aggregate($count as N)). groupby takes column names only; to group by a derived value, compute it first: compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count)). The same goes for a value inside JSON: compute(json_value(details, '$.status') as Status)/groupby((Status), aggregate($count as Count))."
           }
         ],
         "responses": {
@@ -607,7 +671,7 @@
             }
           },
           "400": {
-            "description": "Invalid query: malformed $filter, unsupported $top value (not 0-25000), negative $skip, $skip without $orderby, invalid $count value, invalid $apply expression, invalid $compute expression, $compute combined with $apply, OData-MaxVersion below 4.0, or a malformed @{label} version selector"
+            "description": "Invalid query: malformed $filter, unsupported $top value (not 0-25000), negative $skip, $skip over rows that cannot be put in a fixed order, invalid $count value, invalid $apply expression, invalid $compute expression, $compute combined with $apply, OData-MaxVersion below 4.0, or a malformed @{label} version selector"
           },
           "401": {
             "description": "Missing or invalid authentication (no bearer token or basic auth)"

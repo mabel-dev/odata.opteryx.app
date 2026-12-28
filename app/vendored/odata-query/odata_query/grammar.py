@@ -74,6 +74,8 @@ ODATA_FUNCTIONS = {
     "geo.intersects": 2,
     # Network functions (Opteryx extension, not part of the OData spec)
     "in_subnet": 2,
+    # JSON functions (Opteryx extension, not part of the OData spec)
+    "json_value": 2,
     # Set functions
     "hassubset": 2,
     "hassubsequence": 2,
