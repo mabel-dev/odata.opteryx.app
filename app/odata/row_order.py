@@ -193,7 +193,8 @@ def remember(table_name: str, version, version_tag, columns: Optional[Columns]) 
 
 
 def still_holds(
-    columns: Columns, returned: List[str], computed: List[str], snapshot_id, has_more_rows: bool, read_columns
+    columns: Columns, returned: List[str], computed: List[str], selected: bool,
+    snapshot_id, has_more_rows: bool, read_columns,
 ) -> bool:
     """Whether a read ordered by remembered columns came back in the order it should have.
 
@@ -202,9 +203,11 @@ def still_holds(
     """
     if snapshot_id is not None:
         return False  # a table now, with a `$row_id` to page by
-    known = {name.lower() for name, _ in columns}
-    # Counted, as a computed column can come back named by its expression, not its alias.
-    if sum(name.lower() not in known for name in returned) > len(computed):
+    if computed and not selected:
+        # These rows are of the remembered columns by name, so a new one can't show itself.
+        return read_columns() == columns
+    known = {name.lower() for name, _ in columns} | {name.lower() for name in computed}
+    if any(name.lower() not in known for name in returned):
         return False  # a new column, which the order leaves out
     if has_more_rows and any(str(type_).upper().startswith(_UNSORTABLE) for _, type_ in columns):
         # There may be no next page because of a type: make sure it is still that type.

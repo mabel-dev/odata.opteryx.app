@@ -126,6 +126,31 @@ class TestComputePipelinePlacement:
         assert set(row) == {"name", "Foo", "Bar"}
 
 
+class TestComputedColumnNames:
+    """Without $select, a computed column was named by its expression (`mass * 2`), and
+    one that only renamed another was missing."""
+
+    @pytest.mark.parametrize("select", [None, "*"])
+    @pytest.mark.parametrize("top", [0, 1], ids=["count only", "rows"])
+    def test_the_aliases_follow_the_columns(self, select, top):
+        plain = execute_odata_query(table_name=TABLE, top=1)["col_names"]
+        result = execute_odata_query(
+            table_name=TABLE, compute_expr="mass mul 2 as heavy, name as label", select_cols=select,
+            top=top, count_requested=top == 0,
+        )
+        assert result["col_names"] == plain + ["heavy", "label"]
+
+    def test_inside_apply_before_a_filter(self):
+        result = execute_odata_query(
+            table_name=TABLE, apply_expr="compute(id mul 2 as twice)/filter(twice gt 16)", top=5,
+        )
+        assert [row["twice"] for row in _rows(result)] == [18]
+
+    def test_an_alias_that_is_already_a_column_loses_neither(self):
+        result = execute_odata_query(table_name=TABLE, compute_expr="id mul 2 as id", top=1, orderby_expr="name")
+        assert len(result["col_names"]) == len(set(result["col_names"]))
+
+
 class TestComputeAndApplyRejected:
     """v1 scope decision (design doc §2.3c): $compute referencing $apply's
     aggregate output hits the same "$derived" schema problem

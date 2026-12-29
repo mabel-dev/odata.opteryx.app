@@ -89,6 +89,9 @@ class ODataLogicalPlanBuilder:
         self._tie_break: Tuple[str, ...] = ()
         self._row_id_columns: Optional[List[str]] = None
 
+        # The aliases $compute (or compute(...) in $apply) has added so far.
+        self._computed_aliases: List[str] = []
+
     def build(
         self,
         filter_expr: Optional[str] = None,
@@ -103,6 +106,7 @@ class ODataLogicalPlanBuilder:
         search: Optional[Tuple[str, str]] = None,
         tie_break: Tuple[str, ...] = (),
         row_id_columns: Optional[Tuple[str, ...]] = None,
+        relation_columns: Optional[Tuple[str, ...]] = None,
     ) -> LogicalPlan:
         """Build a complete logical plan from OData parameters.
 
@@ -136,6 +140,8 @@ class ODataLogicalPlanBuilder:
             row_id_columns: the relation's columns, when the rows are sorted on
                 `$row_id` and a computed projection has to carry it. Both come
                 from app/odata/row_order.py.
+            relation_columns: the relation's columns, so that computed columns come
+                back under their aliases when there is no $select to name them.
 
         Returns:
             A LogicalPlan ready for Opteryx optimization
@@ -219,6 +225,19 @@ class ODataLogicalPlanBuilder:
         is_wildcard_select = select_cols is not None and select_cols.strip() in ("", "*")
         if select_cols and not (self._pending_aggregate_columns is not None and is_wildcard_select):
             self.current_step_id = self._add_project_node(select_cols, orderby_expr)
+
+        # With no $select the engine would name a computed column by its expression
+        # (`id * 2`), and leave out one that only renames another. An alias that is
+        # already a column's name can't be told apart from it, so is left as it was.
+        if (
+            self._computed_aliases
+            and relation_columns is not None
+            and self._exit_columns is None
+            and self._pending_aggregate_columns is None
+        ):
+            names = [*relation_columns, *self._computed_aliases]
+            if len({name.lower() for name in names}) == len(names):
+                self._exit_columns = [self._identifier(name) for name in names]
 
         # Apply ORDER BY (after projection so ordered columns are available)
         if orderby_expr or (self._tie_break and not rank_search):
@@ -353,6 +372,7 @@ class ODataLogicalPlanBuilder:
         computed_nodes = self.expression_parser.parse_compute(compute_expr)
         if not computed_nodes:
             return self.current_step_id
+        self._computed_aliases.extend(node.alias for node in computed_nodes)
 
         if self._row_id_columns is None:
             carried = [Wildcard(arena=self.arena)]

@@ -225,7 +225,8 @@ def plans(client, monkeypatch):
 
 @pytest.mark.parametrize(
     "read",
-    [{}, {"$select": "k"}, {"$orderby": "k desc"}, {"$compute": "id mul 2 as twice"}, {"$filter": "k ne 3"}],
+    [{}, {"$select": "k"}, {"$orderby": "k desc"}, {"$compute": "id mul 2 as twice", "$select": "id,twice"},
+     {"$filter": "k ne 3"}],
     ids=["plain", "select", "orderby", "compute", "filter"],
 )
 def test_a_known_view_is_planned_once(client, plans, read):
@@ -234,6 +235,26 @@ def test_a_known_view_is_planned_once(client, plans, read):
     plans.clear()
     assert client.get(VIEW, params={**read, "$top": "500"}).json() == first
     assert plans == ["run"]
+
+
+def test_a_known_view_computed_without_a_select_checks_its_columns(client, plans):
+    """Its columns are asked for by name, so the rows can't show that one was added."""
+    read = {"$compute": "id mul 2 as twice", "$top": "500"}
+    first = client.get(VIEW, params=read).json()
+    plans.clear()
+    assert client.get(VIEW, params=read).json() == first
+    assert plans == ["run", "columns"]
+
+
+@pytest.mark.parametrize("path", [DATASET, VIEW, JOB], ids=["dataset", "view", "job"])
+@pytest.mark.parametrize("option", ["$compute", "$apply"])
+def test_a_computed_column_has_its_alias(client, path, option):
+    clause = "id mul 2 as twice,name as label"
+    params = {option: clause if option == "$compute" else f"compute({clause})", "$top": "5"}
+    for _ in range(2):  # and the same once a view is known
+        for row in client.get(path, params=params).json()["value"]:
+            assert row["twice"] == row["id"] * 2 and row["label"] == row["name"]
+            assert set(row) - {"tags"} == {"id", "k", "name", "twice", "label"}
 
 
 def test_a_dataset_is_not_remembered(client, plans):
@@ -259,7 +280,10 @@ def test_a_known_view_with_an_array_is_planned_once_when_it_all_fits(client, pla
     ],
     ids=["column added", "column removed", "type changed", "now unsortable", "now sortable"],
 )
-@pytest.mark.parametrize("read", [{}, {"$orderby": "k"}, {"$select": "k"}], ids=["plain", "orderby", "select"])
+@pytest.mark.parametrize(
+    "read", [{}, {"$orderby": "k"}, {"$select": "k"}, {"$compute": "k mul 2 as twice"}],
+    ids=["plain", "orderby", "select", "compute"],
+)
 def test_a_view_that_was_replaced_reads_as_if_never_seen(client, before, after, read):
     _run(f"CREATE OR REPLACE VIEW ws.coll.changing AS SELECT {before} FROM ws.coll.notes")
     params = {**read, "$top": "300"}

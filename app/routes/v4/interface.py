@@ -1632,6 +1632,9 @@ def execute_odata_query(
     fetch_top = top + 1 if top > 0 else top
     has_orderby = bool(orderby_expr and orderby_expr.strip())
 
+    # The relation's columns, once something has had to look them up.
+    relation_columns = None
+
     def build_plan(order):
         builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
         return builder, builder.build(
@@ -1645,6 +1648,7 @@ def execute_odata_query(
             search=search,
             tie_break=order.tie_break,
             row_id_columns=order.row_id_columns,
+            relation_columns=relation_columns,
         )
 
     # No rows, no order; and a $search without $orderby is ranked, which is its order.
@@ -1727,18 +1731,23 @@ def execute_odata_query(
         remembered_order = order_without_row_id(remembered)
         if skip and not remembered_order.stable:
             remembered_order = None  # to be refused, but not from memory
+        else:
+            relation_columns = tuple(name for name, _ in remembered)
 
-    def carry_row_id():
-        """A computed projection has to name the columns it carries `$row_id` beside."""
-        nonlocal order, plan_builder, logical_plan
-        if by_row_id and row_order.computed_names(compute_expr, apply_expr):
+    def name_columns():
+        """A computed projection has to name the columns it carries `$row_id` beside,
+        and the ones it returns with its own."""
+        nonlocal order, plan_builder, logical_plan, relation_columns
+        if row_order.computed_names(compute_expr, apply_expr):
             columns = read_columns()
             if columns is not None:
-                order = dataclasses.replace(order, row_id_columns=tuple(name for name, _ in columns))
+                relation_columns = tuple(name for name, _ in columns)
+                if by_row_id:
+                    order = dataclasses.replace(order, row_id_columns=relation_columns)
                 plan_builder, logical_plan = build_plan(order)
 
     if remembered_order is None:
-        carry_row_id()
+        name_columns()
 
     # Step 3: Optimize the plan based on query constraints
     # This makes strategic decisions about query execution (e.g., schema+count split)
@@ -1816,6 +1825,7 @@ def execute_odata_query(
                         skip=None,
                         apply_expr=apply_expr,
                         compute_expr=compute_expr,
+                        relation_columns=relation_columns,
                     )
                     schema_table = _materialize_logical_plan_result(
                         session,
@@ -1857,6 +1867,7 @@ def execute_odata_query(
                         remembered,
                         result[2],
                         row_order.computed_names(compute_expr, apply_expr),
+                        bool(select_cols and select_cols.strip() not in ("", "*")),
                         _dataset_freshness(read_telemetry, table_name)[1],
                         result[3],
                         read_columns,
@@ -1867,7 +1878,7 @@ def execute_odata_query(
                     return result
                 row_order.remember(table_name, version, version_tag, None)
                 read_telemetry = _new_read_telemetry()
-                carry_row_id()
+                name_columns()
                 optimized_plan = logical_plan
                 return None
 
