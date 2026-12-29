@@ -60,6 +60,9 @@ def ask(store, jobs):  # noqa: F811
                 f"FROM (VALUES {values}) AS x(id, t, v)"
             ),
         )
+        complete()
+
+    def complete():
         jobs.docs[JOB] = _completed()
 
     def get(**options):
@@ -68,6 +71,7 @@ def ask(store, jobs):  # noqa: F811
         )
 
     get.publish = publish
+    get.complete = complete
     return get
 
 
@@ -417,3 +421,43 @@ def test_a_quoted_key_of_a_variant_reads_that_key_and_no_other(ask, key, quote):
 def test_filter_and_count_agree(documents, column):
     body = documents(filter=f"json_value({column}, '$.node') eq 'worker-1'", count="true", select="id").json()
     assert body["@odata.count"] == len(body["value"]) == 2
+
+
+@pytest.mark.parametrize("malformed", ["{not json", "", '{"node"'])
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({"filter": "json_value(doc, '$.node') eq 'a'", "select": "id"}, [{"id": 0}]),
+        ({"filter": "json_value(doc, '$.node') eq null", "select": "id"}, [{"id": 1}]),
+        (
+            {"compute": "json_value(doc, '$.node') as node", "select": "id,node", "orderby": "id"},
+            [{"id": 0, "node": "a"}, {"id": 1, "node": None}, {"id": 2, "node": "b"}],
+        ),
+        (
+            {
+                "apply": "compute(json_value(doc,'$.node') as node)/groupby((node),aggregate($count as n))",
+                "orderby": "node",
+            },
+            [{"node": "a", "n": 1}, {"node": "b", "n": 1}, {"node": None, "n": 1}],
+        ),
+        ({"filter": "json_value(doc, '$.node') ne null", "count": "true", "top": "0"}, 2),
+    ],
+)
+def test_a_variant_held_as_text_reads_malformed_rows_as_null(ask, store, malformed, options, expected):  # noqa: F811
+    """How files written before the Parquet VARIANT type hold the column."""
+    values = ", ".join(
+        f"({n}, {_sql_text(v)})" for n, v in enumerate(['{"node": "a"}', malformed, '{"node": "b"}'])
+    )
+    _publish(
+        store["root"],
+        JOB,
+        sql=f"SELECT id, CAST(d AS VARCHAR) AS doc FROM (VALUES {values}) AS x(id, d)",
+        schema={"columns": [{"name": "id", "type": "INT64"}, {"name": "doc", "type": "VARIANT"}]},
+    )
+    ask.complete()
+    response = ask(**options)
+    if isinstance(expected, int):
+        assert _value(response) == [] and response.json()["@odata.count"] == expected
+    else:
+        key = lambda row: repr(sorted(row.items(), key=repr))  # noqa: E731
+        assert sorted(_value(response), key=key) == sorted(expected, key=key)

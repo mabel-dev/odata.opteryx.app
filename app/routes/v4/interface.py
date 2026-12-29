@@ -1546,6 +1546,10 @@ def _refuse_if_billing_blocked(billing_account: Optional[str], table_name: str) 
         )
 
 
+def _reads_json(*expressions: Optional[str]) -> bool:
+    return any("json_value" in (text or "") for text in expressions)
+
+
 def execute_odata_query(
     table_name: str,
     filter_expr: Optional[str] = None,
@@ -1568,6 +1572,7 @@ def execute_odata_query(
     output: str = "json",
     row_id: bool = False,
     stable_order: bool = False,
+    trust_variant: bool = True,
 ) -> dict:
     """Execute an OData query and return results.
 
@@ -1600,6 +1605,9 @@ def execute_odata_query(
             read in their own order by sorting on it (see app/routes/v4/jobs.py)
         stable_order: sort the rows so that pages of this read fit together, whatever
             `orderby_expr` leaves tied (see app/odata/row_order.py)
+        trust_variant: let json_value() take every value of a VARIANT column to be JSON,
+            which is faster. A file older than the Parquet VARIANT type holds the column
+            as text, and one value there that isn't JSON then fails the query.
 
     Returns:
         dict with keys:
@@ -1639,7 +1647,7 @@ def execute_odata_query(
     relation_columns = None
     # Those that are VARIANT, looked up only for json_value(), which reads them faster.
     variant_columns = ()
-    reads_json = any("json_value" in (text or "") for text in (filter_expr, compute_expr, apply_expr))
+    reads_json = trust_variant and _reads_json(filter_expr, compute_expr, apply_expr)
 
     def build_plan(order):
         builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
@@ -2055,7 +2063,17 @@ def _caller_context(request: Request, table_name: str) -> SimpleNamespace:
 def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
     """Run `execute_odata_query`, translating engine failures into the HTTP errors the routes return."""
     try:
-        return execute_odata_query(table_name=table_name, **query_kwargs)
+        try:
+            return execute_odata_query(table_name=table_name, **query_kwargs)
+        except RuntimeError as e:
+            # The scan's error for text that isn't JSON in a VARIANT column has no type
+            # of its own. json_value() answers null for such a row, so read it guarded.
+            if "invalid JSON" not in str(e) or not _reads_json(
+                *(query_kwargs.get(f"{name}_expr") for name in ("filter", "compute", "apply"))
+            ):
+                raise
+            logger.warning(f"VARIANT text that is not JSON in {table_name}; reading it guarded: {e}")
+            return execute_odata_query(table_name=table_name, **query_kwargs, trust_variant=False)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Invalid query: {str(e)}")
     except PermissionError as e:
