@@ -9,6 +9,7 @@ from opteryx_shared_services.logging import get_logger
 from opteryx_shared_services.logging import set_log_name
 
 from opteryx_shared_services.audit import AuditMiddleware
+from app import warmup
 from app.preflight import preflight
 from app.telemetry import instance as instance_telemetry
 from app.middleware.compression import CompressionMiddleware
@@ -86,6 +87,8 @@ def _start_instance() -> None:
         from app import worker_diagnostics
 
         worker_diagnostics.start()
+    # Last: it plans queries, so the embedding capability must already be registered.
+    warmup.start()
 
 
 service = FastAPI(
