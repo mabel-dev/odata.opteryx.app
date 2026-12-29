@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import opteryx
 import pytest
 
+from app.odata import row_order
 from app.routes.v4 import interface
 from tests import test_job_results as job_tests
 from tests.test_job_results import jobs  # noqa: F401 - fixture
@@ -57,6 +58,7 @@ def client(tables, store, jobs, monkeypatch):  # noqa: F811
             f"CREATE OR REPLACE VIEW ws.coll.{name} AS SELECT {columns} FROM ws.coll.notes"
         ):
             pass
+    row_order._remembered.clear()  # so a test's first read of a view is a first read
     monkeypatch.setattr(
         interface,
         "_caller_context",
@@ -188,6 +190,150 @@ def test_a_dataset_with_an_array_pages(client):
     assert [row["id"] for row in rows] == [
         row["id"] for row in client.get(DATASET, params={"$top": "2000"}).json()["value"]
     ]
+
+
+# --- a view's columns are remembered, so its next read is planned once -----------
+
+CHANGING = "/api/v4/ws/coll/changing"
+
+
+def _run(*statements):
+    session = opteryx.session(user="alice", access_policies=OWNER)
+    for statement in statements:
+        for _ in session.execute_to_morsels(statement):
+            pass
+
+
+@pytest.fixture
+def plans(client, monkeypatch):
+    """What each read planned: "run" for a plan executed (or refused), "columns" for a look at them."""
+    made = []
+    execute, relation_columns = interface._execute_and_serialize_rows, row_order.relation_columns
+
+    def counted_execute(*args, **kwargs):
+        made.append("run")
+        return execute(*args, **kwargs)
+
+    def counted_columns(*args, **kwargs):
+        made.append("columns")
+        return relation_columns(*args, **kwargs)
+
+    monkeypatch.setattr(interface, "_execute_and_serialize_rows", counted_execute)
+    monkeypatch.setattr(row_order, "relation_columns", counted_columns)
+    return made
+
+
+@pytest.mark.parametrize(
+    "read",
+    [{}, {"$select": "k"}, {"$orderby": "k desc"}, {"$compute": "id mul 2 as twice"}, {"$filter": "k ne 3"}],
+    ids=["plain", "select", "orderby", "compute", "filter"],
+)
+def test_a_known_view_is_planned_once(client, plans, read):
+    first = client.get(VIEW, params={**read, "$top": "500"}).json()
+    assert len(plans) > 1
+    plans.clear()
+    assert client.get(VIEW, params={**read, "$top": "500"}).json() == first
+    assert plans == ["run"]
+
+
+def test_a_dataset_is_not_remembered(client, plans):
+    client.get(DATASET, params={"$top": "5"})
+    assert plans == ["run"] and not row_order._remembered
+
+
+def test_a_known_view_with_an_array_is_planned_once_when_it_all_fits(client, plans):
+    for _ in range(2):
+        plans.clear()
+        assert len(client.get(TAGGED_VIEW, params={"$top": "5000", "$orderby": "id"}).json()["value"]) == ROWS
+    assert plans == ["run"]
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("k", "k, id"),
+        ("k, id", "k"),
+        ("k, id", "k, name AS id"),
+        ("k, id AS x", "k, tags AS x"),
+        ("k, tags AS x", "k, id AS x"),
+    ],
+    ids=["column added", "column removed", "type changed", "now unsortable", "now sortable"],
+)
+@pytest.mark.parametrize("read", [{}, {"$orderby": "k"}, {"$select": "k"}], ids=["plain", "orderby", "select"])
+def test_a_view_that_was_replaced_reads_as_if_never_seen(client, before, after, read):
+    _run(f"CREATE OR REPLACE VIEW ws.coll.changing AS SELECT {before} FROM ws.coll.notes")
+    params = {**read, "$top": "300"}
+    client.get(CHANGING, params=params)
+    assert row_order.recall("ws.coll.changing")
+    _run(f"CREATE OR REPLACE VIEW ws.coll.changing AS SELECT {after} FROM ws.coll.notes")
+
+    def settled(response):
+        # An ARRAY can't be sorted on, so which of the tied rows come back isn't fixed.
+        body = response.json()
+        rows = body["value"] if "tags" not in after or read.get("$select") else len(body["value"])
+        return response.status_code, rows, body.get("@odata.nextLink"), response.headers.get("X-Truncated")
+
+    changed = settled(client.get(CHANGING, params=params))
+    row_order._remembered.clear()
+    assert changed == settled(client.get(CHANGING, params=params))
+    assert changed[0] == 200
+
+
+@pytest.mark.parametrize("read", [{}, {"$compute": "id mul 2 as twice"}], ids=["plain", "compute"])
+def test_a_view_replaced_by_a_table_pages_like_a_table(client, plans, monkeypatch, read):
+    _run("DROP TABLE IF EXISTS ws.coll.swapped", "CREATE VIEW ws.coll.swapped AS SELECT id, k FROM ws.coll.notes")
+    path = "/api/v4/ws/coll/swapped"
+    client.get(path)
+    # The live catalog says which snapshot of a table was read; the local store does not.
+    monkeypatch.setattr(interface, "_dataset_freshness", lambda *_: (1, 1797182203654))
+    _run("DROP VIEW ws.coll.swapped", "CREATE TABLE ws.coll.swapped (id BIGINT, k BIGINT)",
+         "INSERT INTO ws.coll.swapped (id, k) SELECT 1000 - g, g FROM generate_series(1, 500) AS g")
+    # As stored, which is not the order of its columns.
+    first = client.get(path, params={**read, "$top": "97"}).json()["value"]
+    assert [row["id"] for row in first] == list(range(999, 902, -1))
+    assert row_order.recall("ws.coll.swapped") is None
+    plans.clear()
+    client.get(path)
+    assert plans == ["run"]
+
+
+def test_a_mistake_is_reported_the_same_once_a_view_is_known(client):
+    for params in ({"$filter": "nope eq 1"}, {"$select": "nope"}, {"$orderby": "nope"}, {"$top": "10", "$skip": "10"}):
+        row_order._remembered.clear()
+        unknown = client.get(TAGGED_VIEW, params=params)
+        client.get(TAGGED_VIEW, params={"$top": "5"})
+        assert row_order.recall("ws.coll.tagged_view")
+        known = client.get(TAGGED_VIEW, params=params)
+        assert unknown.status_code == 400
+        assert (known.status_code, known.json()) == (unknown.status_code, unknown.json())
+
+
+def test_knowing_a_view_lets_nobody_else_read_it(client, monkeypatch):
+    client.get(VIEW)
+    assert row_order.recall("ws.coll.notes_view")
+    monkeypatch.setattr(
+        interface,
+        "_caller_context",
+        lambda *_: SimpleNamespace(
+            identity="mallory", access_policies=[], entitlements=[], billing_account=None, visibility_filters=None,
+        ),
+    )
+    known = client.get(VIEW)
+    row_order._remembered.clear()
+    unknown = client.get(VIEW)
+    assert unknown.status_code >= 400
+    assert (known.status_code, known.json()) == (unknown.status_code, unknown.json())
+
+
+def test_only_so_many_views_are_remembered(monkeypatch):
+    monkeypatch.setattr(row_order, "_MOST_REMEMBERED", 2)
+    row_order._remembered.clear()
+    for name in ("a", "b"):
+        row_order.remember(name, None, None, [("id", "BIGINT")])
+    row_order.recall("a")
+    row_order.remember("c", None, None, [("id", "BIGINT")])
+    assert [row_order.recall(name) is not None for name in ("a", "b", "c")] == [True, False, True]
+    row_order._remembered.clear()
 
 
 # --- `$row_id` is not a dataset's column ---------------------------------------

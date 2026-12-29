@@ -11,13 +11,17 @@ equal:
   one. An unfiltered page then reads only the files and row groups that hold it;
 - after an aggregation, its group keys: one row each, by definition;
 - otherwise (a view, a virtual table) every returned column. Rows equal in all of
-  them are the same row to the caller, so which comes first cannot matter.
+  them are the same row to the caller, so which comes first cannot matter. Finding out
+  that a relation is one of these takes two extra plans, a refused `$row_id` and a look
+  at its columns, so the columns are remembered (`recall`) and checked (`still_holds`).
 
 A `$search` with no `$orderby` is not handled here: it is ranked by similarity, and
 exactly equal scores may page unstably (ruled 2026-12-05).
 """
 
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import Lock
 from typing import List
 from typing import Optional
 from typing import Tuple
@@ -31,6 +35,7 @@ from odata_query.apply import parse_apply
 from app.odata.expression_parser import ODataExpressionParser
 
 from opteryx.exceptions import ColumnNotFoundError
+from opteryx.exceptions import NotSupportedError
 from opteryx.exceptions import UnsupportedSyntaxError
 
 # Offered by the engine on a session opened with `row_id=True`; never part of `*`.
@@ -141,3 +146,67 @@ def order_by_columns(
         # The caller chose an order; break its ties as far as the types allow.
         return RowOrder(tie_break=sortable if columns is not None else ())
     return RowOrder(stable=False)
+
+
+# --- relations known to have no `$row_id` ------------------------------------------
+
+# What planning raises when a remembered column has gone, or can no longer be sorted on.
+# The caller's own mistakes raise these too; either way the read starts again without
+# the memory, so what the caller is told never depends on it.
+OUTDATED = (ColumnNotFoundError, NotSupportedError, UnsupportedSyntaxError)
+
+Columns = List[Tuple[str, str]]
+
+_MOST_REMEMBERED = 4096
+_remembered: "OrderedDict[tuple, Tuple[Tuple[str, str], ...]]" = OrderedDict()
+_lock = Lock()
+
+
+def _key(table_name: str, version, version_tag) -> tuple:
+    return table_name.lower(), version, version_tag
+
+
+def recall(table_name: str, version=None, version_tag=None) -> Optional[Columns]:
+    """The columns of a relation that had no `$row_id` when last read, or None.
+
+    Only ever used to order a read that is itself planned, and so authorised, as the
+    caller: never an answer in its own right.
+    """
+    with _lock:
+        key = _key(table_name, version, version_tag)
+        columns = _remembered.get(key)
+        if columns is None:
+            return None
+        _remembered.move_to_end(key)
+        return list(columns)
+
+
+def remember(table_name: str, version, version_tag, columns: Optional[Columns]) -> None:
+    """Keep a relation's columns for its next read, or with None, forget them."""
+    with _lock:
+        key = _key(table_name, version, version_tag)
+        _remembered.pop(key, None)
+        if columns is not None:
+            _remembered[key] = tuple(columns)
+            if len(_remembered) > _MOST_REMEMBERED:
+                _remembered.popitem(last=False)
+
+
+def still_holds(
+    columns: Columns, returned: List[str], computed: List[str], snapshot_id, has_more_rows: bool, read_columns
+) -> bool:
+    """Whether a read ordered by remembered columns came back in the order it should have.
+
+    A view can be replaced at any time. A column that went is refused by the engine
+    (`OUTDATED`); this finds the changes it would not notice.
+    """
+    if snapshot_id is not None:
+        return False  # a table now, with a `$row_id` to page by
+    known = {name.lower() for name, _ in columns}
+    # Counted, as a computed column can come back named by its expression, not its alias.
+    if sum(name.lower() not in known for name in returned) > len(computed):
+        return False  # a new column, which the order leaves out
+    if has_more_rows and any(str(type_).upper().startswith(_UNSORTABLE) for _, type_ in columns):
+        # There may be no next page because of a type: make sure it is still that type.
+        return read_columns() == columns
+    return True

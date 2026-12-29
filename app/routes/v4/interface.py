@@ -1712,12 +1712,33 @@ def execute_odata_query(
             make_session(), table_name, version, version_tag, visibility_filters
         )
 
-    # A computed projection has to name the columns it carries `$row_id` beside.
-    if by_row_id and row_order.computed_names(compute_expr, apply_expr):
-        columns = read_columns()
-        if columns is not None:
-            order = dataclasses.replace(order, row_id_columns=tuple(name for name, _ in columns))
-            plan_builder, logical_plan = build_plan(order)
+    def order_without_row_id(columns):
+        parser = plan_builder.expression_parser
+        selected = [c for c in parser.parse_select(select_cols or "") if c != "*"]
+        return row_order.order_by_columns(
+            columns, selected, row_order.computed_names(compute_expr, apply_expr), has_orderby
+        )
+
+    # A relation known to have no `$row_id` (a view) is ordered by its columns at once,
+    # rather than after a plan that is bound to be refused and another to list them.
+    remembered = row_order.recall(table_name, version, version_tag) if by_row_id else None
+    remembered_order = None
+    if remembered is not None:
+        remembered_order = order_without_row_id(remembered)
+        if skip and not remembered_order.stable:
+            remembered_order = None  # to be refused, but not from memory
+
+    def carry_row_id():
+        """A computed projection has to name the columns it carries `$row_id` beside."""
+        nonlocal order, plan_builder, logical_plan
+        if by_row_id and row_order.computed_names(compute_expr, apply_expr):
+            columns = read_columns()
+            if columns is not None:
+                order = dataclasses.replace(order, row_id_columns=tuple(name for name, _ in columns))
+                plan_builder, logical_plan = build_plan(order)
+
+    if remembered_order is None:
+        carry_row_id()
 
     # Step 3: Optimize the plan based on query constraints
     # This makes strategic decisions about query execution (e.g., schema+count split)
@@ -1826,9 +1847,38 @@ def execute_odata_query(
                     output=output,
                 )
 
-            try:
+            def execute_remembered():
+                """The rows in the remembered order, or None if it no longer fits."""
+                nonlocal read_telemetry, optimized_plan
                 try:
-                    value_bytes, row_count, col_names, has_more_rows = execute(optimized_plan)
+                    _, plan = build_plan(remembered_order)
+                    result = execute(plan)
+                    holds = row_order.still_holds(
+                        remembered,
+                        result[2],
+                        row_order.computed_names(compute_expr, apply_expr),
+                        _dataset_freshness(read_telemetry, table_name)[1],
+                        result[3],
+                        read_columns,
+                    )
+                except row_order.OUTDATED:
+                    holds = False
+                if holds:
+                    return result
+                row_order.remember(table_name, version, version_tag, None)
+                read_telemetry = _new_read_telemetry()
+                carry_row_id()
+                optimized_plan = logical_plan
+                return None
+
+            try:
+                result = execute_remembered() if remembered_order is not None else None
+                try:
+                    if result is not None:
+                        order = remembered_order
+                    else:
+                        result = execute(optimized_plan)
+                    value_bytes, row_count, col_names, has_more_rows = result
                 except (
                     opteryx.exceptions.ColumnNotFoundError,
                     opteryx.exceptions.UnsupportedSyntaxError,
@@ -1837,19 +1887,15 @@ def execute_odata_query(
                     # virtual table or an external one has no `$row_id`.
                     if not (by_row_id and row_order.row_id_unavailable(exc)):
                         raise
-                    parser = plan_builder.expression_parser
-                    selected = [c for c in parser.parse_select(select_cols or "") if c != "*"]
-                    order = row_order.order_by_columns(
-                        read_columns(),
-                        selected,
-                        row_order.computed_names(compute_expr, apply_expr),
-                        has_orderby,
-                    )
+                    columns = read_columns()
+                    order = order_without_row_id(columns)
                     if skip and not order.stable:
                         raise ValueError(row_order.SKIP_NEEDS_ORDER) from None
                     plan_builder, logical_plan = build_plan(order)
                     read_telemetry = _new_read_telemetry()
                     value_bytes, row_count, col_names, has_more_rows = execute(logical_plan)
+                    if _dataset_freshness(read_telemetry, table_name)[1] is None:
+                        row_order.remember(table_name, version, version_tag, columns)
             except Exception as exc:
                 logger.error(
                     f"Error executing logical plan for table {table_name} with orderby={orderby_expr}, filter={filter_expr}: {exc}"
