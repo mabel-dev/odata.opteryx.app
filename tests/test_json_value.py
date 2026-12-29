@@ -340,3 +340,80 @@ def test_the_engines_limit_on_terms(documents):
     terms = [f"json_value(as_varchar, '$.k{i}') eq 'x'" for i in range(18)]
     assert _ids(documents, " or ".join(terms[:17])) == []
     assert "maximum is 16" in _refusal(documents(filter=" or ".join(terms)))
+
+
+# --- VARIANT columns are read by plain keys -----------------------------------
+#
+# The engine answers `column->'a'->>'b'` from the columns Parquet shredded the path
+# into. Any other shape has it render and parse every document.
+
+
+def _plan_text(**options):
+    from opteryx.expression import format_expression
+
+    from app.odata.odata_to_logical_plan import ODataLogicalPlanBuilder
+
+    plan = ODataLogicalPlanBuilder("a.b.c").build(variant_columns=("Doc",), **options)
+    found = []
+    for _, step in plan.nodes(True):
+        for value in step.field_values().values():
+            for item in value if isinstance(value, (list, tuple)) else (value,):
+                if hasattr(item, "node_type"):
+                    found.append(format_expression(item))
+    return " ".join(found)
+
+
+@pytest.mark.parametrize(
+    "path,direct",
+    [
+        ("$.node", True),
+        ("$.a.b", True),
+        ("$.hops[1].ip", True),
+        ('$["commit-sha"]', True),
+        ("$.é", True),
+        # `->` would read these as something other than the one key they are
+        ('$["a.b"]', False),
+        ('$["/a"]', False),
+        ('$["-1"]', False),
+        ('$["01"]', False),
+        ('$[""]', False),
+        ('$.a["b c"]', False),
+    ],
+)
+def test_only_plain_keys_of_a_variant_are_read_directly(path, direct):
+    assert ("IS JSON" not in _plan_text(filter_expr=f"json_value(doc, '{path}') eq 'x'").upper()) is direct
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"filter_expr": "json_value(other, '$.a') eq 'x'"},
+        # The alias hides the column, and is text
+        {"compute_expr": "tolower(name) as doc", "filter_expr": "json_value(doc, '$.a') eq 'x'"},
+        {"apply_expr": "groupby((k),aggregate(t with max as doc))/filter(json_value(doc,'$.a') eq 'x')"},
+    ],
+)
+def test_a_column_not_known_to_be_variant_keeps_its_guard(options):
+    assert "IS JSON" in _plan_text(**options).upper()
+
+
+@pytest.mark.parametrize("wrap", ["cast({v}, Edm.Int32) gt 9", "tolower({v}) eq 'x'", "not ({v} in ('x', 'y'))"])
+def test_a_variant_is_read_directly_inside_other_expressions(wrap):
+    text = _plan_text(filter_expr=wrap.format(v="json_value(doc, '$.a')")).upper()
+    assert "IS JSON" not in text and "->>" in text
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("key", [*AWKWARD_KEYS, "-1", "01"])
+def test_a_quoted_key_of_a_variant_reads_that_key_and_no_other(ask, key, quote):
+    decoys = {"a": {"b": "wrong"}, "b": "wrong", "commit": "wrong", "x": "wrong"}
+    ask.publish([json.dumps({**decoys, key: "right"}, ensure_ascii=False), json.dumps(decoys), '["p", "q"]'])
+    call = f"json_value(as_variant, '{_path_for(key, quote)}')"
+    assert _ids(ask, f"{call} eq 'right'") == [0]
+    assert _ids(ask, f"{call} in ('wrong', 'q')") == []
+
+
+@pytest.mark.parametrize("column", ["as_varchar", "as_variant"])
+def test_filter_and_count_agree(documents, column):
+    body = documents(filter=f"json_value({column}, '$.node') eq 'worker-1'", count="true", select="id").json()
+    assert body["@odata.count"] == len(body["value"]) == 2

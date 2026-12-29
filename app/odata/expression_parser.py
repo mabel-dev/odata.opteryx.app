@@ -10,6 +10,7 @@ import re
 import sys
 import threading
 from pathlib import Path
+from typing import FrozenSet
 from typing import List
 from typing import Optional
 from typing import Tuple
@@ -20,11 +21,13 @@ _vendored_path = str(Path(__file__).parent.parent / "vendored" / "odata-query")
 if _vendored_path not in sys.path:
     sys.path.insert(0, _vendored_path)
 
+from odata_query import ast as odata_ast
 from odata_query.exceptions import FunctionCallException
 from odata_query.exceptions import LiteralValueException
 from opteryx.compiled.structures.expressions import Expression
 from odata_query.grammar import ODataLexer
 from odata_query.grammar import ODataParser
+from odata_query.visitor import NodeTransformer
 
 # SLY's Parser.parse() stores parse state (state/symstack/statestack) as instance
 # attributes, so a single lexer/parser instance isn't safe to share across concurrent
@@ -138,6 +141,22 @@ def _split_trailing_alias(clause: str) -> Tuple[str, Optional[str]]:
     return expr_text, alias
 
 
+class _VariantJsonValues(NodeTransformer):
+    """Marks each json_value() that reads one of `columns`, which are VARIANT."""
+
+    def __init__(self, columns: FrozenSet[str]):
+        self.columns = columns
+
+    def visit_Call(self, node):
+        if (
+            node.func.full_name() == "json_value"
+            and isinstance(node.args[0], odata_ast.Identifier)
+            and node.args[0].name.lower() in self.columns
+        ):
+            return odata_ast.VariantJsonValue(node.func, node.args)
+        return self.generic_visit(node)
+
+
 class ODataExpressionParser:
     """Parse OData query expressions into AST and structured data.
 
@@ -169,6 +188,16 @@ class ODataExpressionParser:
             self._own_context = PlanContext()
             arena = self._own_context.expressions
         self.arena = arena
+        # The columns in scope known to be VARIANT, in lower case. json_value() reads
+        # these by a faster form that would fail on text that isn't JSON, so a column
+        # of unknown type must be left out.
+        self.variant_columns: FrozenSet[str] = frozenset()
+
+    def _parse(self, text: str):
+        ast = self.parser.parse(self.lexer.tokenize(text))
+        if self.variant_columns and "json_value" in text:
+            ast = _VariantJsonValues(self.variant_columns).visit(ast)
+        return ast
 
     def parse_filter(self, filter_expr: str) -> Optional[Expression]:
         """Parse an OData $filter expression into an Opteryx expression node.
@@ -193,7 +222,7 @@ class ODataExpressionParser:
 
         try:
             # Parse OData filter string to AST using odata-query library
-            ast = self.parser.parse(self.lexer.tokenize(filter_expr))
+            ast = self._parse(filter_expr)
             # Convert AST to Opteryx expression node using the AST node's built-in method
             return ast.to_opteryx_node(self.arena)
         except (FunctionCallException, LiteralValueException) as e:
@@ -322,7 +351,7 @@ class ODataExpressionParser:
             seen_aliases.add(alias)
 
             try:
-                ast = self.parser.parse(self.lexer.tokenize(expr_text))
+                ast = self._parse(expr_text)
                 node = ast.to_opteryx_node(self.arena)
             except (FunctionCallException, LiteralValueException) as e:
                 raise ValueError(str(e)) from e

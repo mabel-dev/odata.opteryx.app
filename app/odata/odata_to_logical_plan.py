@@ -107,6 +107,7 @@ class ODataLogicalPlanBuilder:
         tie_break: Tuple[str, ...] = (),
         row_id_columns: Optional[Tuple[str, ...]] = None,
         relation_columns: Optional[Tuple[str, ...]] = None,
+        variant_columns: Tuple[str, ...] = (),
     ) -> LogicalPlan:
         """Build a complete logical plan from OData parameters.
 
@@ -142,6 +143,8 @@ class ODataLogicalPlanBuilder:
                 from app/odata/row_order.py.
             relation_columns: the relation's columns, so that computed columns come
                 back under their aliases when there is no $select to name them.
+            variant_columns: those of the relation's columns known to be VARIANT,
+                which json_value() can read without parsing each document.
 
         Returns:
             A LogicalPlan ready for Opteryx optimization
@@ -155,6 +158,7 @@ class ODataLogicalPlanBuilder:
 
         self._tie_break = tuple(tie_break)
         self._row_id_columns = list(row_id_columns) if row_id_columns is not None else None
+        self.expression_parser.variant_columns = frozenset(name.lower() for name in variant_columns)
 
         # Apply JOINs from $expand (must come before aggregations)
         if expand_expr:
@@ -373,6 +377,8 @@ class ODataLogicalPlanBuilder:
         if not computed_nodes:
             return self.current_step_id
         self._computed_aliases.extend(node.alias for node in computed_nodes)
+        # An alias may take a column's name, and need not be VARIANT.
+        self.expression_parser.variant_columns -= {node.alias.lower() for node in computed_nodes}
 
         if self._row_id_columns is None:
             carried = [Wildcard(arena=self.arena)]

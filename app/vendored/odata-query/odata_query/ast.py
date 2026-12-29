@@ -819,6 +819,19 @@ def _json_pointer(path: str) -> str:
     return pointer
 
 
+# A key `->` and `->>` read as that one key: no `.` or leading `/`, which they take as
+# syntax, and no `-1` or `01`, which they could take as a position in an array.
+_JSON_PLAIN_KEY = re.compile(r"0|[1-9][0-9]*|[^\W\d][\w-]*")
+
+
+def _json_plain_keys(path: str) -> Optional[ListType[str]]:
+    """The keys of a json_value() path, or None if any of them is not a plain one."""
+    keys = [
+        key.replace("~1", "/").replace("~0", "~") for key in _json_pointer(path)[1:].split("/")
+    ]
+    return keys if all(_JSON_PLAIN_KEY.fullmatch(key) for key in keys) else None
+
+
 @dataclass(frozen=True)
 class Call(_Node):
     func: Identifier
@@ -1107,6 +1120,37 @@ class Call(_Node):
         sql_func_name = odata_to_sql_functions.get(func_name, sql_func_name)
 
         return Function(value=sql_func_name, parameters=arg_nodes, arena=arena)
+
+
+@dataclass(frozen=True)
+class VariantJsonValue(Call):
+    """json_value() over a column known to be VARIANT. The parser never makes one:
+    see `ODataExpressionParser`, which knows the columns' types.
+
+    column->'a'->>'b', with no guard: every value a VARIANT holds is JSON. The engine
+    reads that shape, and only that shape, from the columns Parquet shredded the path
+    into. The guarded form, or a `/a/b` pointer, has it render and parse every document.
+    """
+
+    def to_opteryx_node(self, arena):
+        column, path = self.args
+        keys = _json_plain_keys(path.val) if isinstance(path, String) else None
+        if keys is None:
+            return super().to_opteryx_node(arena)
+
+        from opteryx.compiled.structures.expressions import ExtractionOperator
+        from opteryx.compiled.structures.expressions import Literal
+        from opteryx.types.logical_type import VARCHAR
+
+        node = column.to_opteryx_node(arena)
+        for position, key in enumerate(keys, start=1):
+            node = ExtractionOperator(
+                value="LongArrow" if position == len(keys) else "Arrow",
+                left=node,
+                right=Literal(value=key.encode("utf-8"), type=VARCHAR, arena=arena),
+                arena=arena,
+            )
+        return node
 
 
 ###############################################################################

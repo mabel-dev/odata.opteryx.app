@@ -130,6 +130,11 @@ def relation_columns(
     return [(column.name, column.type) for column in checked.columns]
 
 
+def variant_names(columns: Optional[List[Tuple[str, str]]]) -> Tuple[str, ...]:
+    """The names of the VARIANT columns among `columns`."""
+    return tuple(name for name, type_ in columns or [] if str(type_).upper() == "VARIANT")
+
+
 def order_by_columns(
     columns: Optional[List[Tuple[str, str]]], selected: List[str], computed: List[str], has_orderby: bool
 ) -> RowOrder:

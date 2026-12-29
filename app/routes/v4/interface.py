@@ -51,6 +51,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 import opteryx
 import opteryx_access
@@ -1470,6 +1471,7 @@ def _execute_count_query(
     version: Optional[int] = None,
     version_tag: Optional[str] = None,
     search=None,
+    variant_columns: Tuple[str, ...] = (),
 ) -> int:
     """Run a COUNT(*) plan over the same filters as the row query, returning the total.
 
@@ -1494,6 +1496,7 @@ def _execute_count_query(
         compute_expr=compute_expr,
         count_only=True,
         search=search,
+        variant_columns=variant_columns,
     )
     count_table = _materialize_logical_plan_result(
         make_session(), count_plan, visibility_filters=visibility_filters
@@ -1634,6 +1637,9 @@ def execute_odata_query(
 
     # The relation's columns, once something has had to look them up.
     relation_columns = None
+    # Those that are VARIANT, looked up only for json_value(), which reads them faster.
+    variant_columns = ()
+    reads_json = any("json_value" in (text or "") for text in (filter_expr, compute_expr, apply_expr))
 
     def build_plan(order):
         builder = ODataLogicalPlanBuilder(table_name, version=version, version_tag=version_tag)
@@ -1649,6 +1655,7 @@ def execute_odata_query(
             tie_break=order.tie_break,
             row_id_columns=order.row_id_columns,
             relation_columns=relation_columns,
+            variant_columns=variant_columns,
         )
 
     # No rows, no order; and a $search without $orderby is ranked, which is its order.
@@ -1733,18 +1740,26 @@ def execute_odata_query(
             remembered_order = None  # to be refused, but not from memory
         else:
             relation_columns = tuple(name for name, _ in remembered)
+            if reads_json and row_order.variant_names(remembered):
+                # Not from memory: text read as VARIANT fails on a row that isn't JSON.
+                variant_columns = row_order.variant_names(read_columns())
 
     def name_columns():
         """A computed projection has to name the columns it carries `$row_id` beside,
-        and the ones it returns with its own."""
-        nonlocal order, plan_builder, logical_plan, relation_columns
-        if row_order.computed_names(compute_expr, apply_expr):
+        and the ones it returns with its own. json_value() needs their types."""
+        nonlocal order, plan_builder, logical_plan, relation_columns, variant_columns
+        computed = row_order.computed_names(compute_expr, apply_expr)
+        if computed or reads_json:
             columns = read_columns()
             if columns is not None:
-                relation_columns = tuple(name for name, _ in columns)
-                if by_row_id:
-                    order = dataclasses.replace(order, row_id_columns=relation_columns)
-                plan_builder, logical_plan = build_plan(order)
+                if reads_json:
+                    variant_columns = row_order.variant_names(columns)
+                if computed:
+                    relation_columns = tuple(name for name, _ in columns)
+                    if by_row_id:
+                        order = dataclasses.replace(order, row_id_columns=relation_columns)
+                if computed or variant_columns:
+                    plan_builder, logical_plan = build_plan(order)
 
     if remembered_order is None:
         name_columns()
@@ -1782,6 +1797,7 @@ def execute_odata_query(
             version=version,
             version_tag=version_tag,
             search=search,
+            variant_columns=variant_columns,
         )
 
     # What the row (or schema) query resolved, for the freshness headers. Not
@@ -1826,6 +1842,7 @@ def execute_odata_query(
                         apply_expr=apply_expr,
                         compute_expr=compute_expr,
                         relation_columns=relation_columns,
+                        variant_columns=variant_columns,
                     )
                     schema_table = _materialize_logical_plan_result(
                         session,

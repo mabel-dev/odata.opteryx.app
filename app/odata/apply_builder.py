@@ -163,6 +163,7 @@ class ApplyLogicalPlanBuilder:
                 # See ODataLogicalPlanBuilder._pending_aggregate_columns: Exit
                 # can't resolve a wildcard against this node's output directly.
                 odata_builder._pending_aggregate_columns = group_cols + aggs
+                odata_builder.expression_parser.variant_columns = frozenset()
                 last_step = _add_output_project(odata_builder, lambda: [c for part in _outputs() for c in part])
 
             elif isinstance(transform, AggregateTransform):
@@ -186,6 +187,7 @@ class ApplyLogicalPlanBuilder:
                 last_step = odata_builder._add_node(agg_node)
                 odata_builder.current_step_id = last_step
                 odata_builder._pending_aggregate_columns = aggs
+                odata_builder.expression_parser.variant_columns = frozenset()
                 last_step = _add_output_project(odata_builder, _aggregates)
 
             else:
