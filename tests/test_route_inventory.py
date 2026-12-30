@@ -57,6 +57,10 @@ FROZEN_ROUTES = [
     # image but answered 404.
     ("GET", "/.well-known/llms.txt"),
     ("HEAD", "/.well-known/llms.txt"),
+    # Approved by the owner on 2026-12-30: download a job's whole result as its
+    # Parquet files, first the list, then a short-lived link to each file.
+    ("GET", "/api/v4/job/{job_id}/files"),
+    ("GET", "/api/v4/job/{job_id}/files/{name}"),
 ]
 
 

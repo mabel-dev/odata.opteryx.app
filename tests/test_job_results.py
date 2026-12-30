@@ -160,14 +160,24 @@ def jobs(monkeypatch):
 
 
 def _completed(owner=OWNER, **extra):
-    return {"submitted_by": owner, "status": "COMPLETED", "started_at": _now(), **extra}
+    return {
+        "submitted_by": owner,
+        "status": "COMPLETED",
+        "started_at": _now(),
+        "sql_text": "SELECT * FROM $planets",
+        **extra,
+    }
 
 
-def _client(identity=OWNER):
+def _client(identity=OWNER, policies=()):
     from tests.conftest import _build_app
 
     def authenticate(request: Request):
-        claims = {"identity": identity, "billing_account": "acct_1"} if identity else {}
+        claims = (
+            {"identity": identity, "billing_account": "acct_1", "policies": list(policies)}
+            if identity
+            else {}
+        )
         request.state.claims = claims
         return claims
 
@@ -714,3 +724,213 @@ def test_a_job_still_running_has_no_columns_yet(store, jobs):
     jobs.docs[JOB] = {"submitted_by": OWNER, "status": "RUNNING", "started_at": _now()}
 
     assert _client().get(f"/api/v4/job/{JOB}/$metadata").status_code == 409
+
+
+# --- access removed since the job ran -----------------------------------------
+
+SALES = "SELECT * FROM acme.sales.orders"
+
+
+def _engine_says(monkeypatch, verdict):
+    """Replace the engine's check, which would need a catalog, with `verdict`."""
+
+    def check(self, sql, params=None, **_):
+        if isinstance(verdict, Exception):
+            raise verdict
+        return type("Check", (), {"ok": verdict})()
+
+    monkeypatch.setattr("opteryx.query_session.Session.check", check)
+
+
+@pytest.mark.parametrize("path", ["", "/$metadata", "/files", "/files/part-0000.parquet"])
+def test_results_are_refused_once_the_grant_is_removed(store, jobs, monkeypatch, path):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed(sql_text=SALES)
+    _engine_says(monkeypatch, False)
+
+    response = _client(policies=[["reader", "acme.other.*"]]).get(f"/api/v4/job/{JOB}{path}")
+
+    assert response.status_code == 403
+    assert store["io"].reads == []
+
+
+def test_a_caller_who_still_holds_the_grant_is_not_sent_to_the_engine(store, jobs, monkeypatch):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed(sql_text=SALES)
+    _engine_says(monkeypatch, AssertionError("the names were enough"))
+
+    response = _client(policies=[["reader", "acme.sales.*"]]).get(f"/api/v4/job/{JOB}")
+
+    assert response.status_code == 200
+
+
+def test_a_view_the_engine_allows_is_readable(store, jobs, monkeypatch):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed(sql_text=SALES)
+    _engine_says(monkeypatch, True)
+
+    assert _client().get(f"/api/v4/job/{JOB}").status_code == 200
+
+
+def test_an_unreachable_catalog_is_an_outage_not_a_permission(store, jobs, monkeypatch):
+    _publish(store["root"], JOB)
+    jobs.docs[JOB] = _completed(sql_text=SALES)
+    _engine_says(monkeypatch, RuntimeError("no catalog"))
+
+    assert _client().get(f"/api/v4/job/{JOB}").status_code == 503
+
+
+# --- the files themselves -----------------------------------------------------
+
+
+class _Bucket:
+    """The results bucket: the objects under one job, by full name."""
+
+    def __init__(self, objects):
+        self.objects = objects
+
+    def blob(self, name):
+        from google.api_core.exceptions import NotFound
+
+        data = self.objects.get(name)
+
+        def download():
+            if data is None:
+                raise NotFound(name)
+            return data
+
+        return type(
+            "Blob",
+            (),
+            {
+                "name": name,
+                "size": len(data or b""),
+                "md5_hash": "md5==",
+                "crc32c": "crc==",
+                "exists": lambda _self: data is not None,
+                "download_as_bytes": lambda _self: download(),
+            },
+        )()
+
+    def list_blobs(self, prefix):
+        return [self.blob(name) for name in self.objects if name.startswith(prefix)]
+
+
+@pytest.fixture
+def bucket(monkeypatch, jobs):
+    from app import result_files
+
+    parts = [
+        {"path": f"gs://results/{JOB}/data/part-000{i}.parquet", "rows": rows}
+        for i, rows in enumerate((6, 3))
+    ]
+    fake = _Bucket(
+        {
+            f"{JOB}/manifest.json": json.dumps({"parts": parts}).encode(),
+            f"{JOB}/data/part-0001.parquet": b"bbb",
+            f"{JOB}/data/part-0000.parquet": b"aaaaaa",
+        }
+    )
+    monkeypatch.setattr(result_files, "_bucket", lambda: fake)
+    sign = result_files.signed_link
+    monkeypatch.setattr(
+        result_files, "signed_link", lambda job_id, name: f"https://signed/{job_id}/{name}"
+    )
+    fake.real_sign = sign
+
+    def update(changes):
+        (field, increment), = changes.items()
+        counts = jobs.docs[JOB].setdefault("file_links", {})
+        key = field.removeprefix("file_links.")
+        counts[key] = counts.get(key, 0) + increment.value
+
+    jobs.update = update
+    jobs.docs[JOB] = _completed()
+    return fake
+
+
+def test_the_files_are_listed_in_the_results_order(bucket):
+    body = _client().get(f"/api/v4/job/{JOB}/files").json()
+
+    assert [(f["name"], f["rows"], f["bytes"]) for f in body["files"]] == [
+        ("part-0000.parquet", 6, 6),
+        ("part-0001.parquet", 3, 3),
+    ]
+    assert (body["total_rows"], body["total_bytes"]) == (9, 9)
+
+
+def test_a_missing_file_is_never_a_short_list(bucket):
+    del bucket.objects[f"{JOB}/data/part-0001.parquet"]
+
+    assert _client().get(f"/api/v4/job/{JOB}/files").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["files", "files/part-0000.parquet"])
+def test_someone_elses_files_are_not_found(bucket, jobs, path):
+    jobs.docs[JOB] = _completed(owner="bob")
+
+    assert _client().get(f"/api/v4/job/{JOB}/{path}").status_code == 404
+
+
+def test_a_file_can_be_linked_three_times(bucket):
+    client = _client()
+    path = f"/api/v4/job/{JOB}/files/part-0000.parquet"
+
+    responses = [client.get(path) for _ in range(4)]
+
+    assert [r.status_code for r in responses] == [200, 200, 200, 429]
+    assert responses[0].json()["url"] == f"https://signed/{JOB}/part-0000.parquet"
+    assert responses[0].headers["cache-control"] == "private, no-store"
+    # The limit is per file.
+    assert client.get(f"/api/v4/job/{JOB}/files/part-0001.parquet").status_code == 200
+
+
+def test_a_leaving_customer_has_no_link_limit(bucket, jobs):
+    jobs.docs[JOB] = _completed(leaving_export="acme", file_links={"p0000": 50})
+
+    assert _client().get(f"/api/v4/job/{JOB}/files/part-0000.parquet").status_code == 200
+
+
+def test_a_link_is_given_when_the_count_cannot_be_written(bucket, jobs):
+    def update(changes):
+        raise RuntimeError("firestore is read-only")
+
+    jobs.update = update
+
+    assert _client().get(f"/api/v4/job/{JOB}/files/part-0000.parquet").status_code == 200
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "part-0009.parquet", "..%2Fcatalog.json", "part-0.parquet"])
+def test_only_a_results_own_files_can_be_linked(bucket, monkeypatch, name):
+    from app import result_files
+
+    monkeypatch.setattr(result_files, "signed_link", bucket.real_sign)
+
+    assert _client().get(f"/api/v4/job/{JOB}/files/{name}").status_code == 404
+
+
+def test_a_link_is_signed_for_one_file_and_fifteen_minutes(monkeypatch):
+    """The real client signs, with IAM's signature stubbed."""
+    from unittest import mock
+    from urllib.parse import parse_qs
+    from urllib.parse import urlsplit
+
+    from app import result_files
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import storage
+
+    client = storage.Client(project="p", credentials=AnonymousCredentials())
+    monkeypatch.setattr(result_files, "_bucket", lambda: client.bucket("results"))
+    identity = mock.Mock(service_account_email="odata@p.iam.gserviceaccount.com", token="t")
+    with (
+        mock.patch("google.auth.default", return_value=(identity, "p")),
+        mock.patch.object(storage.Blob, "exists", return_value=True),
+        mock.patch("google.cloud.storage._signing._sign_message", return_value="c2ln") as signer,
+    ):
+        url = urlsplit(result_files.signed_link(JOB, "part-0000.parquet"))
+
+    signer.assert_called_once()
+    query = parse_qs(url.query)
+    assert url.path == f"/results/{JOB}/data/part-0000.parquet"
+    assert query["X-Goog-Expires"] == ["900"]
+    assert "odata@p.iam" in query["X-Goog-Credential"][0]

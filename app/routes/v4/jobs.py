@@ -11,7 +11,13 @@ decides that, and it is read before anything else: the results store is never
 touched for a job the caller may not read, so a job that does not exist, one
 someone else submitted, and a malformed id all get the same 404 after the same
 single read, and say nothing about whether any results exist. Whether a job is
-still running, failed or has expired is told only to its owner.
+still running, failed or has expired is told only to its owner. The submitter must
+also still be allowed to read what the job read: results outlive a grant by up to
+ten days, so the statement is checked again on each read.
+
+`/job/{job_id}/files` lists the Parquet files a result is stored in, and
+`/job/{job_id}/files/{name}` gives a short-lived link to one of them, for taking a
+result of any size whole.
 
 The read is metered to the caller's billing account like any other. The payment
 block (402) is not applied: the job was paid for when it ran.
@@ -19,6 +25,7 @@ block (402) is not applied: the job was paid for when it ran.
 
 from __future__ import annotations
 
+import datetime
 from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +43,7 @@ from opteryx_shared_services.config import get_config
 from opteryx_shared_services.logging import get_logger
 
 from app import job_store
+from app import result_files
 from app.auth.deps import require_authentication
 from app.odata.content_negotiation import MEDIA_CSV
 from app.odata.content_negotiation import MEDIA_JSON
@@ -106,7 +114,55 @@ def _ready_access(request: Request, job_id: str, claims: dict) -> job_results.Ac
         logger.warning(f"job record unreadable: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail="the job's record could not be read") from None
     _refuse_unless_ready(access)
+    _refuse_unless_still_readable(access.job, claims)
     return access
+
+
+def _refuse_unless_still_readable(job: dict, claims: dict) -> None:
+    """403 unless the caller's grants today still allow the statement that made these results.
+
+    The names first, which costs a parse. A name that is not granted may still be a
+    view, which is authorized by what it reads, so a refusal is referred to the
+    engine: the same two steps jobs.opteryx takes when a statement is submitted.
+    Only a statement that reads is checked; any other's result holds no rows of a table.
+    """
+    import opteryx
+
+    from app.auth.permissions import billing_account_from_claims
+    from app.auth.permissions import entitlements_from_claims
+    from app.auth.permissions import get_access_policies_from_claims
+    from app.auth.permissions import grants_from_policies
+    from app.auth.permissions import read_access
+    from app.routes.v4.interface import register_default_connector
+
+    identity = claims.get("identity")
+    policies = get_access_policies_from_claims(claims)
+    info = opteryx.analyze_query(job["sql_text"], user=identity)
+    if not info["is_read"]:
+        return
+    grants = grants_from_policies(policies)
+    relations = [name for name in info["tables"] if name.count(".") == 2]
+    if all(read_access(policies, name, identity, grants) for name in relations):
+        return
+
+    register_default_connector()
+    session = opteryx.session(
+        user=identity,
+        access_policies=policies,
+        entitlements=sorted(entitlements_from_claims(claims)),
+        billing_account=billing_account_from_claims(claims),
+    )
+    try:
+        allowed = session.check(job["sql_text"], params=job.get("parameters") or None).ok
+    except Exception as exc:  # noqa: BLE001 - an outage, not an answer
+        logger.warning(f"could not check access to a job's sources: {type(exc).__name__}")
+        raise HTTPException(status_code=503, detail="your access could not be checked") from None
+    finally:
+        session.close()
+    if not allowed:
+        raise HTTPException(
+            status_code=403, detail="You can no longer read the data these results came from."
+        )
 
 
 @router.get(
@@ -286,3 +342,109 @@ def read_job_metadata(request: Request, job_id: str) -> Any:
     )
     xml = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(edmx, encoding="unicode")
     return xml_response(xml, {"OData-Version": "4.0", "Cache-Control": "private, no-store"})
+
+
+_FILES_RESPONSES = {
+    401: {"description": "Missing or invalid authentication"},
+    403: {"description": "You can no longer read the data these results came from"},
+    404: {"description": "No such job or file, or not a job you submitted"},
+    409: {"description": "The job has not finished, or it finished without results"},
+    410: {"description": "The job's results are past their retention and have been deleted"},
+    503: {"description": "The job's record or its files could not be read"},
+}
+
+
+@router.get(
+    "/job/{job_id}/files",
+    summary="List a job's result files",
+    description=(
+        "The Parquet files that hold the complete result of a job you submitted, in order, "
+        "with each file's rows, size and checksums. Use this to download a result of any size: "
+        "ask for a link to each file with `/job/{job_id}/files/{name}`. Free."
+    ),
+    responses={200: {"description": "The files"}, **_FILES_RESPONSES},
+)
+def list_job_files(request: Request, response: Response, job_id: str) -> Any:
+    claims = getattr(request.state, "claims", None) or {}
+    access = _ready_access(request, job_id, claims)
+    try:
+        files = result_files.list_files(job_id)
+    except result_files.NoSuchFile:
+        raise HTTPException(status_code=404, detail="job not found") from None
+    except Exception as exc:  # noqa: BLE001 - an outage, not an answer
+        logger.error(f"result files unreadable: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="the files could not be read") from None
+
+    response.headers["Cache-Control"] = "private, no-store"
+    expires = job_results.started_at(access.job) + datetime.timedelta(
+        days=job_results.RESULT_RETENTION_DAYS
+    )
+    return {
+        "job_id": job_id,
+        "format": "parquet",
+        "total_rows": sum(f["rows"] for f in files),
+        "total_bytes": sum(f["bytes"] for f in files),
+        "expires_at": expires.isoformat(),
+        "files": files,
+    }
+
+
+@router.get(
+    "/job/{job_id}/files/{name}",
+    summary="Get a link to one result file",
+    description=(
+        "A link that downloads one of the files `/job/{job_id}/files` lists. It works for 15 "
+        "minutes, supports range requests, and works for anyone who has it, so do not share it. "
+        "Ask again for a new one. Each file can be linked to 3 times."
+    ),
+    responses={
+        200: {"description": "The link"},
+        429: {"description": "This file has already been linked to 3 times"},
+        **_FILES_RESPONSES,
+    },
+)
+def link_job_file(request: Request, response: Response, job_id: str, name: str) -> Any:
+    claims = getattr(request.state, "claims", None) or {}
+    access = _ready_access(request, job_id, claims)
+    job = access.job
+    try:
+        counter = result_files.link_count_field(name)
+        # `leaving_export` is set by jobs.opteryx: a customer who is leaving has no limit.
+        if (
+            not job.get("leaving_export")
+            and (job.get("file_links") or {}).get(counter, 0) >= result_files.MAX_LINKS_PER_FILE
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"This file has already been linked to {result_files.MAX_LINKS_PER_FILE} "
+                    "times. Run the query again to download it again."
+                ),
+            )
+        issued = datetime.datetime.now(datetime.timezone.utc)
+        url = result_files.signed_link(job_id, name)
+    except result_files.NoSuchFile:
+        raise HTTPException(status_code=404, detail="no such file") from None
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an outage, not an answer
+        logger.error(f"result file could not be linked: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="the file could not be linked") from None
+
+    # A cost control, not a security boundary: a link is not withheld because the
+    # count could not be written, as the billing checks also allow on a failed read.
+    try:
+        from google.cloud.firestore import Increment
+
+        _jobs_client().collection("jobs").document(job_id).update(
+            {f"file_links.{counter}": Increment(1)}
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"file link not counted for job {job_id}: {type(exc).__name__}: {exc}")
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return {
+        "name": name,
+        "url": url,
+        "expires_at": (issued + result_files.LINK_LIFETIME).isoformat(),
+    }
