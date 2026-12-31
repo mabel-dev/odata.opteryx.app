@@ -103,9 +103,11 @@ from app.odata.column_stats import usable_bound
 from app.odata.edm_types import EDM_UNKNOWN
 from app.odata.edm_types import EMBEDDING_INDEX_MODEL_TERM
 from app.odata.edm_types import EMBEDDING_INDEX_TERM
+from app.odata.edm_types import TEXT_INDEX_TERM
 from app.odata.edm_types import ORIGINAL_TYPE_TERM
 from app.odata.edm_types import RESOURCE_TERM
 from app.odata.edm_types import is_search_index
+from app.odata.edm_types import text_index_describes
 from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
 from opteryx_catalog.catalog.dataset import _stored_type_display
@@ -3329,6 +3331,8 @@ def dataset_metadata(
     # Properties -- `SELECT *` leaves them out, so no entity payload carries
     # them. An embedding index's name is annotated on its text column instead.
     index_columns: dict[str, str] = {}
+    # The text column a text index describes -> the index's name.
+    text_index_on: dict[str, str] = {}
     # Whether a materialized view has actually been built yet. False between
     # CREATE MATERIALIZED VIEW and the first refresh, when the catalog record
     # exists but there is no schema and no snapshot behind it.
@@ -3398,6 +3402,8 @@ def dataset_metadata(
             col_names.append(col_name)
             if is_search_index(column.get("purpose")):
                 index_columns[col_name] = vector_index_describes(column["purpose"]) or ""
+                if describes := text_index_describes(column["purpose"]):
+                    text_index_on[describes] = col_name
             field_id = column.get("id")
             if field_id is not None:
                 col_id_to_name[field_id] = col_name
@@ -3662,6 +3668,8 @@ def dataset_metadata(
                     purpose = getattr(field, "purpose", None)
                     if is_search_index(purpose):
                         index_columns[col_name] = vector_index_describes(purpose) or ""
+                        if describes := text_index_describes(purpose):
+                            text_index_on[describes] = col_name
                     field_id = getattr(field, "id", None)
                     if field_id is not None:
                         col_id_to_name[field_id] = col_name
@@ -3943,6 +3951,12 @@ def dataset_metadata(
                     f"{{{NS_EDM}}}Annotation",
                     attrib={"Term": EMBEDDING_INDEX_MODEL_TERM, "String": str(embedding_identity)},
                 )
+        if col_name in text_index_on:
+            ET.SubElement(
+                prop,
+                f"{{{NS_EDM}}}Annotation",
+                attrib={"Term": TEXT_INDEX_TERM, "String": text_index_on[col_name]},
+            )
 
         if stat_max is not None:
             ET.SubElement(

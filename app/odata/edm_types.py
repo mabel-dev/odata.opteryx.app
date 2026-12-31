@@ -189,6 +189,10 @@ EMBEDDING_INDEX_TERM = "Custom.EmbeddingIndex"
 #: which is why core keeps it as a table property.
 EMBEDDING_INDEX_MODEL_TERM = "Custom.EmbeddingIndex.Model"
 
+#: Term on a TEXT column that has a text index (`CREATE TEXT INDEX`): the
+#: index's name. Its hidden list-of-words column is not declared either.
+TEXT_INDEX_TERM = "Custom.TextIndex"
+
 #: The stored `purpose.type` that marks a column as an embedding index.
 VECTOR_INDEX_PURPOSE = "vector_index"
 
@@ -206,12 +210,21 @@ def is_search_index(purpose: Any) -> bool:
 
 
 def vector_index_describes(purpose: Any) -> str | None:
-    """The text column an index column describes, or None if it is no index.
+    """The text column an embedding index column describes, or None if it is no such index.
 
     `purpose` is the column's stored purpose dict, as the schema document holds
     it and opteryx-catalog's `SchemaColumn.purpose` exposes it.
     """
-    if isinstance(purpose, dict) and purpose.get("type") == VECTOR_INDEX_PURPOSE:
+    return _index_describes(purpose, VECTOR_INDEX_PURPOSE)
+
+
+def text_index_describes(purpose: Any) -> str | None:
+    """The text column a text index column describes, or None if it is no such index."""
+    return _index_describes(purpose, TEXT_INDEX_PURPOSE)
+
+
+def _index_describes(purpose: Any, index_type: str) -> str | None:
+    if isinstance(purpose, dict) and purpose.get("type") == index_type:
         describes = purpose.get("describes")
         return str(describes) if describes else ""
     return None
@@ -229,6 +242,8 @@ class EdmProperty(NamedTuple):
     source_type: str = ""
     #: The name of the embedding index on this column, "" when it has none.
     embedding_index: str = ""
+    #: The name of the text index on this column, "" when it has none.
+    text_index: str = ""
 
 
 def edm_property(name: str, column_type: Any, element_type: Any = None) -> EdmProperty:

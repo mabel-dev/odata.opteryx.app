@@ -26,11 +26,13 @@ from app.odata.content_negotiation import MEDIA_XML, require_acceptable
 from app.odata.edm_types import (
     EMBEDDING_INDEX_MODEL_TERM,
     EMBEDDING_INDEX_TERM,
+    TEXT_INDEX_TERM,
     ORIGINAL_TYPE_TERM,
     RESOURCE_TERM,
     EdmProperty,
     edm_property,
     is_search_index,
+    text_index_describes,
     vector_index_describes,
 )
 from app.odata.xml_safety import sanitize_xml_tree
@@ -689,8 +691,8 @@ def _columns_from_stored(stored_columns) -> list:
 
     A search index column (stored purpose `vector_index` or `text_index`) is not
     declared: it is hidden from `SELECT *`, so no entity payload carries it. An
-    embedding index's name is put instead on the text column it describes (see
-    EMBEDDING_INDEX_TERM).
+    index's name is put instead on the text column it describes (see
+    EMBEDDING_INDEX_TERM and TEXT_INDEX_TERM).
     """
     stored = [
         column
@@ -698,10 +700,14 @@ def _columns_from_stored(stored_columns) -> list:
         if isinstance(column, dict) and column.get("name")
     ]
     index_on: dict[str, str] = {}
+    text_index_on: dict[str, str] = {}
     for column in stored:
         describes = vector_index_describes(column.get("purpose"))
         if describes:
             index_on[describes] = column["name"]
+        describes = text_index_describes(column.get("purpose"))
+        if describes:
+            text_index_on[describes] = column["name"]
 
     columns = []
     for column in stored:
@@ -713,7 +719,9 @@ def _columns_from_stored(stored_columns) -> list:
                 name,
                 _stored_type_display(column),
                 column.get("element-type") or column.get("element_type"),
-            )._replace(embedding_index=index_on.get(name, ""))
+            )._replace(
+                embedding_index=index_on.get(name, ""), text_index=text_index_on.get(name, "")
+            )
         )
     return columns
 
@@ -956,6 +964,8 @@ def get_edmx_metadata(request: Request) -> Any:
     - Custom.EmbeddingIndex (on a Property): the column has an embedding index,
       and this is its name; Custom.EmbeddingIndex.Model beside it names the
       embedder. The index's own hidden VECTOR column is not declared.
+    - Custom.TextIndex (on a Property): the column has a text index, and this is
+      its name. The index's own hidden column of words is not declared.
     - Per-dataset column statistics available at /{ws}/{coll}/{ds}/$metadata
 
     Hidden names: a collection or dataset whose name starts with `_` is left out
@@ -1248,6 +1258,12 @@ def get_edmx_metadata(request: Request) -> Any:
                             "String": str(dataset.embedding_identity),
                         },
                     )
+            if col.text_index:
+                ET.SubElement(
+                    prop,
+                    "{" + NS_EDM + "}Annotation",
+                    attrib={"Term": TEXT_INDEX_TERM, "String": col.text_index},
+                )
 
         # Declared relationships, as navigation properties. Emitted after the
         # properties because CSDL requires that order, and only for edges whose

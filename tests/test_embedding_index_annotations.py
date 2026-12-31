@@ -308,6 +308,7 @@ def test_stored_text_index_column_is_not_declared():
     columns = metadata._columns_from_stored([*STORED_COLUMNS[:3], words])
     assert [c.name for c in columns] == ["id", "body", "title"]
     assert all(c.embedding_index == "" for c in columns)
+    assert [c.text_index for c in columns] == ["", "body_words", ""]
 
 
 def test_dataset_metadata_does_not_declare_a_text_index_column(render):
@@ -319,8 +320,10 @@ def test_dataset_metadata_does_not_declare_a_text_index_column(render):
         ],
         {},
     )
-    assert _declared(root, _entity_type_name(root)) == ["id", "body"]
-    assert "body_words" not in ET.tostring(root, encoding="unicode")
+    name = _entity_type_name(root)
+    assert _declared(root, name) == ["id", "body"]
+    assert _property_annotations(root, name, "body")["Custom.TextIndex"] == "body_words"
+    assert "Custom.TextIndex" not in _property_annotations(root, name, "id")
     assert "Custom.EmbeddingIndex" not in {a.get("Term") for a in root.iter(f"{EDM}Annotation")}
 
 
