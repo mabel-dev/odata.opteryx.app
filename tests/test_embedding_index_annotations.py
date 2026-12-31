@@ -239,10 +239,10 @@ class _DummyRequest:
 
 @pytest.fixture
 def render(monkeypatch):
-    def _render(columns, properties):
+    def _render(columns, properties, external=None):
         workspace = _Workspace(_Dataset(columns, properties))
         monkeypatch.setattr(interface, "OpteryxCatalog", lambda *a, **kw: workspace)
-        monkeypatch.setattr(interface, "_external_catalog_stub", lambda *a, **kw: None)
+        monkeypatch.setattr(interface, "_external_catalog_stub", lambda *a, **kw: external)
         result = interface.dataset_metadata(
             _DummyRequest(), Response(), workstream="public", collection="ns", dataset="notes_idx_test"
         )
@@ -297,6 +297,42 @@ def test_dataset_metadata_without_an_index_has_no_index_terms(render):
     terms = {a.get("Term") for a in root.iter(f"{EDM}Annotation")}
     assert "Custom.EmbeddingIndex" not in terms
     assert "Custom.EmbeddingIndex.Model" not in terms
+
+
+TEXT_INDEX = {"type": "text_index", "describes": "body"}
+
+
+def test_stored_text_index_column_is_not_declared():
+    """A text index column is hidden too, and is not an embedding index of its column."""
+    words = {"name": "body_words", "type": "ARRAY<NVARCHAR>", "purpose": TEXT_INDEX}
+    columns = metadata._columns_from_stored([*STORED_COLUMNS[:3], words])
+    assert [c.name for c in columns] == ["id", "body", "title"]
+    assert all(c.embedding_index == "" for c in columns)
+
+
+def test_dataset_metadata_does_not_declare_a_text_index_column(render):
+    root = render(
+        [
+            _Field(3, "body_words", "ARRAY<NVARCHAR>", purpose=TEXT_INDEX),
+            _Field(1, "id", "BIGINT", nullable=False),
+            _Field(2, "body", "VARCHAR"),
+        ],
+        {},
+    )
+    assert _declared(root, _entity_type_name(root)) == ["id", "body"]
+    assert "body_words" not in ET.tostring(root, encoding="unicode")
+    assert "Custom.EmbeddingIndex" not in {a.get("Term") for a in root.iter(f"{EDM}Annotation")}
+
+
+def test_an_external_table_does_not_declare_a_text_index_column(render):
+    external = {
+        "schema": [
+            {"id": 1, "name": "id", "type": "BIGINT"},
+            {"id": 2, "name": "body_words", "type": "ARRAY<NVARCHAR>", "purpose": TEXT_INDEX},
+        ]
+    }
+    root = render([], {}, external)
+    assert _declared(root, _entity_type_name(root)) == ["id"]
 
 
 def test_dataset_metadata_tolerates_a_catalog_without_purpose(render):

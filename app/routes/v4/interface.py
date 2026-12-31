@@ -105,6 +105,7 @@ from app.odata.edm_types import EMBEDDING_INDEX_MODEL_TERM
 from app.odata.edm_types import EMBEDDING_INDEX_TERM
 from app.odata.edm_types import ORIGINAL_TYPE_TERM
 from app.odata.edm_types import RESOURCE_TERM
+from app.odata.edm_types import is_search_index
 from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
 from opteryx_catalog.catalog.dataset import _stored_type_display
@@ -3321,11 +3322,12 @@ def dataset_metadata(
     col_types = []
     col_metadata = {}  # Maps col_name -> {type, min, max, cardinality, description}
     col_id_to_name = {}  # Maps catalog column id -> name, for resolving sort_orders
-    # Embedding index columns (stored purpose `vector_index`): index column name
-    # -> the text column it describes. They stay in `col_names` so a sort order
+    # Search index columns (stored purpose `vector_index` or `text_index`): index
+    # column name -> the text column an embedding index describes, "" for a text
+    # index. They stay in `col_names` so a sort order
     # given by schema position still resolves, but are not declared as
     # Properties -- `SELECT *` leaves them out, so no entity payload carries
-    # them. The text column is annotated with the index name instead.
+    # them. An embedding index's name is annotated on its text column instead.
     index_columns: dict[str, str] = {}
     # Whether a materialized view has actually been built yet. False between
     # CREATE MATERIALIZED VIEW and the first refresh, when the catalog record
@@ -3394,9 +3396,8 @@ def dataset_metadata(
                 continue
             col_name = column["name"]
             col_names.append(col_name)
-            describes = vector_index_describes(column.get("purpose"))
-            if describes is not None:
-                index_columns[col_name] = describes
+            if is_search_index(column.get("purpose")):
+                index_columns[col_name] = vector_index_describes(column["purpose"]) or ""
             field_id = column.get("id")
             if field_id is not None:
                 col_id_to_name[field_id] = col_name
@@ -3658,9 +3659,9 @@ def dataset_metadata(
                     col_name = field.name
                     col_names.append(col_name)
                     # `purpose` is on SchemaColumn in newer catalog wheels only.
-                    describes = vector_index_describes(getattr(field, "purpose", None))
-                    if describes is not None:
-                        index_columns[col_name] = describes
+                    purpose = getattr(field, "purpose", None)
+                    if is_search_index(purpose):
+                        index_columns[col_name] = vector_index_describes(purpose) or ""
                     field_id = getattr(field, "id", None)
                     if field_id is not None:
                         col_id_to_name[field_id] = col_name
@@ -3861,7 +3862,7 @@ def dataset_metadata(
     # EntityType
     entity_type = ET.SubElement(schema, f"{{{NS_EDM}}}EntityType", attrib={"Name": entity_type_name})
 
-    # The declared properties: every column but an embedding index's own.
+    # The declared properties: every column but a search index's own.
     declared_names = [name for name in col_names if name not in index_columns]
     index_on = {describes: index for index, describes in index_columns.items() if describes}
     embedding_identity = None

@@ -30,6 +30,7 @@ from app.odata.edm_types import (
     RESOURCE_TERM,
     EdmProperty,
     edm_property,
+    is_search_index,
     vector_index_describes,
 )
 from app.odata.xml_safety import sanitize_xml_tree
@@ -686,9 +687,10 @@ def _columns_from_stored(stored_columns) -> list:
     endpoint used to read. Reusing it rather than re-deriving the display form
     is what keeps a type meaning the same thing whichever endpoint reports it.
 
-    An embedding index column (stored purpose `vector_index`) is not declared:
-    it is hidden from `SELECT *`, so no entity payload carries it. Its name is
-    put instead on the text column it describes (see EMBEDDING_INDEX_TERM).
+    A search index column (stored purpose `vector_index` or `text_index`) is not
+    declared: it is hidden from `SELECT *`, so no entity payload carries it. An
+    embedding index's name is put instead on the text column it describes (see
+    EMBEDDING_INDEX_TERM).
     """
     stored = [
         column
@@ -703,7 +705,7 @@ def _columns_from_stored(stored_columns) -> list:
 
     columns = []
     for column in stored:
-        if vector_index_describes(column.get("purpose")) is not None:
+        if is_search_index(column.get("purpose")):
             continue
         name = column["name"]
         columns.append(

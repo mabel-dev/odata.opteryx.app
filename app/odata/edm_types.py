@@ -193,6 +193,18 @@ EMBEDDING_INDEX_MODEL_TERM = "Custom.EmbeddingIndex.Model"
 VECTOR_INDEX_PURPOSE = "vector_index"
 
 
+#: ... and as a text index (opteryx-core's `CREATE TEXT INDEX`).
+TEXT_INDEX_PURPOSE = "text_index"
+
+
+def is_search_index(purpose: Any) -> bool:
+    """Whether a column is a search index's own: hidden from `SELECT *`, so not declared."""
+    return isinstance(purpose, dict) and purpose.get("type") in (
+        VECTOR_INDEX_PURPOSE,
+        TEXT_INDEX_PURPOSE,
+    )
+
+
 def vector_index_describes(purpose: Any) -> str | None:
     """The text column an index column describes, or None if it is no index.
 
