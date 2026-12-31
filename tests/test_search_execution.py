@@ -222,7 +222,7 @@ class TestSearchHandler:
         _, calls = self._serve(monkeypatch, data)
         response = authenticated_client.get("/api/v4/ws/coll/notes?$search=slow")
         assert response.status_code == 400
-        assert "CREATE EMBEDDING INDEX" in response.json()["error"]["message"]
+        assert "CREATE TEXT INDEX" in response.json()["error"]["message"]
         assert calls == []
 
     def test_threshold_reaches_the_query(self, authenticated_client, monkeypatch):

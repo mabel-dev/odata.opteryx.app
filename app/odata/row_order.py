@@ -15,7 +15,7 @@ equal:
   that a relation is one of these takes two extra plans, a refused `$row_id` and a look
   at its columns, so the columns are remembered (`recall`) and checked (`still_holds`).
 
-A `$search` with no `$orderby` is not handled here: it is ranked by similarity, and
+A `$search` with no `$orderby` is not handled here: it is ranked by similarity or BM25, and
 exactly equal scores may page unstably (ruled 2026-12-05).
 """
 

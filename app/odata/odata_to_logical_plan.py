@@ -10,13 +10,17 @@ The conversion flow is:
 """
 
 from typing import List
+from typing import NamedTuple
 from typing import Optional
 from typing import Tuple
 
 from opteryx.compiled.structures.expressions import Aggregator
+from opteryx.compiled.structures.expressions import BinaryOperator
 from opteryx.compiled.structures.expressions import Expression
 from opteryx.compiled.structures.expressions import Function
+from opteryx.compiled.structures.expressions import Literal
 from opteryx.compiled.structures.expressions import LogicalColumn
+from opteryx.compiled.structures.expressions import Or
 from opteryx.compiled.structures.expressions import Wildcard
 from opteryx.compiled.structures.plan_steps import AggregateStep
 from opteryx.compiled.structures.plan_steps import ExitStep
@@ -30,8 +34,16 @@ from opteryx.expression import NodeType
 from opteryx.planner.logical_planner import LogicalPlan
 from opteryx.planner.logical_planner import LogicalPlanStepType
 from opteryx.planner.plan_context import PlanContext
+from opteryx.types.logical_type import FLOAT64
 
 from app.odata.expression_parser import ODataExpressionParser
+
+
+class TextSearch(NamedTuple):
+    """A `$search` over a dataset's text indexes: `text`'s words, in any of `columns`."""
+
+    columns: Tuple[str, ...]
+    text: str
 
 
 class ODataLogicalPlanBuilder:
@@ -103,7 +115,7 @@ class ODataLogicalPlanBuilder:
         apply_expr: Optional[str] = None,
         compute_expr: Optional[str] = None,
         count_only: bool = False,
-        search: Optional[Tuple[str, str]] = None,
+        search: Optional[Tuple] = None,
         tie_break: Tuple[str, ...] = (),
         row_id_columns: Optional[Tuple[str, ...]] = None,
         relation_columns: Optional[Tuple[str, ...]] = None,
@@ -136,7 +148,8 @@ class ODataLogicalPlanBuilder:
             count_only: If True, build a COUNT(*) aggregate plan
             search: `(search column, $search text)`, or None. Restricts the
                 input rows by MATCH; absent $orderby the rows are ranked by
-                similarity, most similar first.
+                similarity, most similar first. Or a `TextSearch`, which matches
+                words and ranks by BM25, best first.
             tie_break: columns to sort on after `orderby_expr`'s own, ascending
             row_id_columns: the relation's columns, when the rows are sorted on
                 `$row_id` and a computed projection has to carry it. Both come
@@ -181,7 +194,10 @@ class ODataLogicalPlanBuilder:
                     "by a computed value, compute it inside $apply instead: "
                     "compute(year(created_at) as Year)/groupby((Year), aggregate($count as Count))"
                 )
-            self.current_step_id = self._add_compute_node(compute_expr)
+            ranks_words = isinstance(search, TextSearch) and not orderby_expr and not count_only
+            self.current_step_id = self._add_compute_node(
+                compute_expr, search if ranks_words else None, relation_columns
+            )
 
         # $search restricts the input rows, ANDed with $filter. With $apply it would
         # have to sit before the aggregation and could not rank its output, a
@@ -192,7 +208,10 @@ class ODataLogicalPlanBuilder:
         # (MATCH is similarity >= threshold), so any page of the matches is that page
         # of the order with the non-matches cut off its end.
         rank_search = search is not None and not orderby_expr
-        match_after_page = rank_search and top is not None and not count_only
+        # Not so for words: BM25 gives a row without them 0, so MATCH costs nothing extra.
+        match_after_page = (
+            rank_search and top is not None and not count_only and not isinstance(search, TextSearch)
+        )
         if search is not None:
             if apply_expr:
                 raise ValueError("$search cannot be combined with $apply in this version.")
@@ -215,7 +234,10 @@ class ODataLogicalPlanBuilder:
         # engine reads the search column's embedding index in its place (RAG design
         # D-10), a column no projection carries, so nothing that reads it follows one.
         if rank_search:
-            self.current_step_id = self._add_search_rank_node(*search)
+            if isinstance(search, TextSearch):
+                self.current_step_id = self._add_text_rank_node(search)
+            else:
+                self.current_step_id = self._add_search_rank_node(*search)
             if top is not None or skip is not None:
                 self.current_step_id = self._add_limit_node(top, skip)
             if match_after_page:
@@ -335,14 +357,38 @@ class ODataLogicalPlanBuilder:
 
         return String(text).to_opteryx_node(self.arena)
 
-    def _add_search_node(self, column: str, text: str) -> int:
-        """Filter to the rows whose search column MATCHes the `$search` text."""
-        condition = Function(
-            value="_MATCH_AGAINST",
-            parameters=[self._search_column(column), self._search_text(text)],
-            arena=self.arena,
-        )
+    def _add_search_node(self, columns, text: str) -> int:
+        """Filter to the rows where a search column MATCHes the `$search` text."""
+        condition = None
+        for column in (columns,) if isinstance(columns, str) else columns:
+            match = Function(
+                value="_MATCH_AGAINST",
+                parameters=[self._search_column(column), self._search_text(text)],
+                arena=self.arena,
+            )
+            condition = match if condition is None else Or(left=condition, right=match, arena=self.arena)
         return self._add_node(FilterStep(condition=condition, columns=[Wildcard(arena=self.arena)]))
+
+    def _text_score(self, search: TextSearch) -> Expression:
+        """The BM25 score of a row, added up over the columns searched."""
+        self.plan_context.ranks_text = True
+        score = None
+        for column in search.columns:
+            ranked = Function(
+                value="BM25",
+                parameters=[self._search_column(column), self._search_text(search.text)],
+                arena=self.arena,
+            )
+            if len(search.columns) > 1:
+                # A NULL column scores NULL, which would lose what the others scored.
+                nothing = Literal(type=FLOAT64, value=0.0, arena=self.arena)
+                ranked = Function(value="COALESCE", parameters=[ranked, nothing], arena=self.arena)
+            score = ranked if score is None else BinaryOperator("Plus", score, ranked, arena=self.arena)
+        return score
+
+    def _add_text_rank_node(self, search: TextSearch) -> int:
+        """Order by the BM25 score for the `$search` words, best first."""
+        return self._add_node(OrderStep(order_by=[(self._text_score(search), False, False)]))
 
     def _add_search_rank_node(self, column: str, text: str) -> int:
         """Order by similarity to the `$search` text, most similar first.
@@ -358,7 +404,12 @@ class ODataLogicalPlanBuilder:
         )
         return self._add_node(OrderStep(order_by=[(distance, True, False)]))
 
-    def _add_compute_node(self, compute_expr: str) -> int:
+    def _add_compute_node(
+        self,
+        compute_expr: str,
+        ranked: Optional[TextSearch] = None,
+        relation_columns: Optional[Tuple[str, ...]] = None,
+    ) -> int:
         """Add a Project node introducing $compute's aliased expressions.
 
         Placed right after Scan/Expand/Apply and before Filter -- see the
@@ -368,6 +419,9 @@ class ODataLogicalPlanBuilder:
 
         Args:
             compute_expr: OData $compute expression string
+            ranked: a search to score here, as the engine does not score above a projection
+            relation_columns: the relation's columns, for `ranked`: the engine does not
+                score beside a `*` either
 
         Returns:
             Step ID of the new project node, or the current step if
@@ -389,6 +443,18 @@ class ODataLogicalPlanBuilder:
             carried = [self._identifier(name) for name in self._row_id_columns]
             passthrough = [self._identifier("$row_id")]
             self._row_id_columns.extend(node.alias for node in computed_nodes)
+
+        if ranked is not None:
+            passthrough = [self._text_score(ranked)]
+            if relation_columns is not None:
+                taken = {name.lower() for name in relation_columns}
+                for node in computed_nodes:
+                    if node.alias.lower() in taken:
+                        raise ValueError(
+                            f"$compute cannot name a column `{node.alias}` in a ranked $search: the "
+                            "dataset has a column of that name. Use another name."
+                        )
+                carried = [self._identifier(name) for name in relation_columns]
 
         project_node = ProjectStep(
             columns=carried + computed_nodes,

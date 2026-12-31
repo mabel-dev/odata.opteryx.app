@@ -21,7 +21,7 @@ class _Request:
     headers: dict = {}
 
 
-def _document(monkeypatch, datasets):
+def _document(monkeypatch, datasets, columns=(("id", "Edm.Int64", {}),)):
     monkeypatch.setattr(metadata, "_get_firestore_client", lambda **kwargs: object())
     monkeypatch.setattr(metadata, "_get_personal_datasets", lambda db, identity: datasets)
     monkeypatch.setattr(metadata, "_get_workspace_datasets", lambda db, ids: [])
@@ -29,7 +29,7 @@ def _document(monkeypatch, datasets):
         metadata,
         "_facts_for",
         lambda db, ds: {
-            d.resource: metadata._DatasetFacts(columns=[("id", "Edm.Int64", {})], last_modified_ms=None)
+            d.resource: metadata._DatasetFacts(columns=list(columns), last_modified_ms=None)
             for d in ds
         },
     )
@@ -61,3 +61,11 @@ def test_search_restrictions_follow_the_declared_column(monkeypatch):
         f"Capabilities.SearchExpressions/{flag}" for flag in ("AND", "OR", "NOT", "group")
     ]
     assert _restrictions(root, "public_ns_plain") == {"Searchable": "false"}
+
+
+def test_a_text_index_makes_a_set_searchable(monkeypatch):
+    body = metadata.EdmProperty("body", "Edm.String", {}, text_index="body_words")
+    root = _document(
+        monkeypatch, [metadata.DatasetInfo("public.ns.chat", "public", "ns", "chat")], [body]
+    )
+    assert _restrictions(root, "public_ns_chat")["Searchable"] == "true"

@@ -85,7 +85,7 @@ MATERIALIZED_VIEW_DATASET_TYPE = "materialized_view"
 CAPABILITIES_VOCABULARY_URI = (
     "https://oasis-tcs.github.io/odata-vocabularies/vocabularies/Org.OData.Capabilities.V1.xml"
 )
-# $search matches by similarity to the whole text: no boolean operators, no
+# $search matches words, or by similarity to the whole text: no boolean operators, no
 # grouping. Phrases are accepted (their words join the text).
 UNSUPPORTED_SEARCH_EXPRESSIONS = " ".join(
     f"Capabilities.SearchExpressions/{flag}" for flag in ("AND", "OR", "NOT", "group")
@@ -229,8 +229,8 @@ class DatasetInfo:
         #: statement subcollection can be addressed without reconstructing a path.
         self.doc_ref = doc_ref
         #: The `embedding_column` table property: the text column the embedding index
-        #: describes, which `$search` matches, or None when the table has no index and
-        #: the entity set is not searchable.
+        #: describes, which `$search` matches, or None. A text index, which it matches
+        #: first, is on the columns instead (`EdmProperty.text_index`).
         self.search_column = search_column
         #: The `embedding_identity` table property: the embedder that made the
         #: embedding index's vectors, or None when the table has no index.
@@ -1347,6 +1347,10 @@ def get_edmx_metadata(request: Request) -> Any:
         )
 
         # Stated for every set: an absent SearchRestrictions means "searchable".
+        searchable = dataset.search_column is not None or any(
+            EdmProperty(*column).text_index
+            for column in facts_by_resource.get(dataset.resource, _NO_FACTS).columns
+        )
         search = ET.SubElement(
             ET.SubElement(
                 entity_set,
@@ -1358,9 +1362,9 @@ def get_edmx_metadata(request: Request) -> Any:
         ET.SubElement(
             search,
             "{" + NS_EDM + "}PropertyValue",
-            attrib={"Property": "Searchable", "Bool": str(dataset.search_column is not None).lower()},
+            attrib={"Property": "Searchable", "Bool": str(searchable).lower()},
         )
-        if dataset.search_column is not None:
+        if searchable:
             ET.SubElement(
                 search,
                 "{" + NS_EDM + "}PropertyValue",

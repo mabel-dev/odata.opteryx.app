@@ -425,7 +425,7 @@ class ODataExpressionParser:
     def parse_search(self, search_expr: str) -> str:
         """The text a `$search` matches, from its words and quoted phrases.
 
-        The dataset's search column is matched by embedding similarity to the
+        A search is for any of the words, or by embedding similarity to the
         whole text, so words and phrases simply join. The grammar's operators
         (AND, OR, NOT, parentheses) promise boolean matching this does not do,
         and are refused rather than read as words.
@@ -434,13 +434,13 @@ class ODataExpressionParser:
         for phrase, word, other in _SEARCH_TOKEN.findall(search_expr):
             if other:
                 raise ValueError(
-                    f"$search does not support `{other}`: it matches by similarity to the "
-                    "whole text, so give words or \"quoted phrases\" only."
+                    f"$search does not support `{other}`: it searches for the "
+                    "text as a whole, so give words or \"quoted phrases\" only."
                 )
             if word in ("AND", "OR", "NOT"):
                 raise ValueError(
-                    f"$search does not support `{word}`: it matches by similarity to the "
-                    "whole text, not by boolean terms. Drop the operator."
+                    f"$search does not support `{word}`: it searches for the "
+                    "text as a whole, not by boolean terms. Drop the operator."
                 )
             terms.append(_SEARCH_ESCAPE.sub(r"\1", phrase) if phrase else word)
         return " ".join(terms)

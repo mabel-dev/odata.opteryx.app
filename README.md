@@ -184,19 +184,25 @@ endpoint above — see [Snapshot / Version Access](#snapshot--version-access).
 | `$skip` | Skip N results for pagination | `$skip=200` |
 | `$count` | Include total count of results | `$count=true` |
 | `$apply` | Aggregation and grouping operations | `$apply=groupby((Region), aggregate(Sales with sum as Total))` |
-| `$search` | Search the dataset's declared search column (see below) | `$search=slow "on battery"` |
+| `$search` | Search the dataset's indexed text (see below) | `$search=slow "on battery"` |
 | `$expand` | Expand navigation properties (JOINs) | *(Not implemented)* — returns 501 Not Implemented |
 
-**`$search`:** searches the one text column the dataset's owner declares with
-`ALTER TABLE <dataset> SET TBLPROPERTIES ('search_column' = '<column>')`. Rows
-are kept when that column MATCHes the search text (embedding similarity, the
-engine's `MATCH (column) AGAINST (text)`), and are combined with `$filter` by AND.
-Without `$orderby` they are ranked most similar first — this service's choice, as
-OData leaves a searched collection's order to the service. Words and `"quoted
-phrases"` join into one search text; `AND`, `OR`, `NOT` and parentheses are refused
-(400), and so is a dataset with no search column. `match_threshold=<0..1>` (a
-custom option, only with `$search`) sets how similar a row must be to match; it
-defaults to the engine's `match_threshold`. `$search` cannot be combined with `$apply`. `$metadata` states each entity set's `Capabilities.SearchRestrictions`.
+**`$search`:** searches the text the dataset's owner has indexed. Which index decides how:
+
+| The dataset has | A row matches when | Without `$orderby`, ranked by |
+|-----------------|--------------------|-------------------------------|
+| a text index (`CREATE TEXT INDEX`) | an indexed column holds any of the words | BM25, best first |
+| only an embedding index (`CREATE EMBEDDING INDEX`) | the column's meaning is close enough to the search text's | similarity, most similar first |
+
+A text index is used whenever there is one. With several, every indexed column is
+searched and a row's scores are added up. `fail*` finds words that start with `fail`.
+
+Either way, `$search` is combined with `$filter` by AND, and `"quoted phrases"` are read
+as their words. `AND`, `OR`, `NOT` and parentheses are refused (400), and so is a dataset
+with neither index. `match_threshold=<0..1>` (a custom option) sets how similar a row must
+be to match an embedding index; it defaults to the engine's `match_threshold`, and is
+refused (400) when the search uses a text index. `$search` cannot be combined with `$apply`. `$metadata` states
+each entity set's `Capabilities.SearchRestrictions`.
 
 **Case-insensitive string matching:** Use `tolower()`/`toupper()` to perform case-insensitive comparisons. Example:
 
@@ -434,7 +440,7 @@ stored order, so its rows are sorted by the columns you asked for. Two limits:
   vector) and there is no `$orderby`, a truncated response has the header
   `X-Truncated: true` and no nextLink, and `$skip` returns 400. Add an `$orderby` that
   uniquely identifies a row, or leave the column out with `$select`.
-- `$search` without `$orderby` is ranked by similarity. Rows with exactly equal scores
+- `$search` without `$orderby` is ranked by similarity or BM25. Rows with exactly equal scores
   have no fixed order between them, so they can repeat or go missing across pages.
 
 **Max `$top` value:** The maximum allowed `$top` is 25,000 rows per request

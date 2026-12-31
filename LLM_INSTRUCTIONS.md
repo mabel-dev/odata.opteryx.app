@@ -29,7 +29,7 @@ a prior/tagged/specific version — do not invent a tag or snapshot id.
 - `$format` - `csv`, `jsonl` or `parquet` return the rows as a file. Omit it for JSON. Without `$top`, these return up to the 100000 maximum, not 100 rows.
 - `/$count` - Path segment after the dataset (`.../dataset/$count?$filter=...`): returns only the row count as a plain-text integer. Accepts `$filter` and `$search` only; any other query option is a 400.
 - `$apply` - Aggregation: `$apply=groupby((col), aggregate(amount with sum as Total))`
-- `$search` - Search the dataset's declared search column by meaning: `$search=slow "on battery"`. Only datasets whose `$metadata` entity set has `Capabilities.SearchRestrictions` `Searchable` true. Words and quoted phrases only (no `AND`/`OR`/`NOT`/parentheses); results come most similar first unless `$orderby` is given. Add `match_threshold=0.2` (0 to 1) for looser matches when few rows come back. Not with `$apply`.
+- `$search` - Search the dataset's indexed text: `$search=slow battery`. Only datasets whose `$metadata` entity set has `Capabilities.SearchRestrictions` `Searchable` true. If a column has a `Custom.TextIndex` annotation, it finds rows holding any of the words (`fail*` for words starting with `fail`), best match first: use the exact words, names or codes to find. Otherwise it searches by meaning, most similar first; add `match_threshold=0.2` (0 to 1) for looser matches when few rows come back (refused with a text index). Words and quoted phrases only (no `AND`/`OR`/`NOT`/parentheses). `$orderby` replaces the ranking. Not with `$apply`.
 
 ## Key Rules
 

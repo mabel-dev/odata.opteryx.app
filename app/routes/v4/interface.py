@@ -93,6 +93,7 @@ from app.odata.content_negotiation import require_acceptable
 from opteryx_shared_services.config import get_config
 from app.odata.expression_parser import ODataExpressionParser
 from app.odata.odata_to_logical_plan import ODataLogicalPlanBuilder
+from app.odata.odata_to_logical_plan import TextSearch
 from app.odata.plan_optimizer import ODataLogicalPlanOptimizer
 from app.odata.version_selector import label_to_version_kwargs
 from app.odata.version_selector import split_dataset_label
@@ -204,32 +205,54 @@ def _external_catalog_stub(workstream: str, collection: str, dataset: str) -> di
         return None
     return data if data.get("external-catalog") else None
 
-def _search_column(workstream: str, collection: str, dataset: str) -> str:
-    """The column `$search` matches: the text column the dataset's embedding index describes.
+def _search_column(workstream: str, collection: str, dataset: str) -> str | tuple[str, ...]:
+    """What `$search` matches: the text columns the dataset's text indexes describe, as a
+    tuple, or without any, the one its embedding index describes, as a string.
 
-    One document read, made only for a request that searches. The index is what makes a
-    table searchable (opteryx-core RAG design D-10): its `embedding_column` table property
-    names the text column, and the engine reads the stored vectors for it. Without an
-    index there is nothing to search, and the request is refused.
+    Two document reads, made only for a request that searches. The index is what makes a
+    table searchable (opteryx-core RAG design D-10). A text index is a column of the
+    current schema; an embedding index is also named by the `embedding_column` table
+    property. Without an index there is nothing to search, and the request is refused.
     """
     db = _get_firestore_client(database=_firestore_database())
     if db is None:
         raise HTTPException(status_code=503, detail="catalog unavailable: cannot read the embedding index")
-    document = (
-        db.collection(workstream).document(collection).collection("datasets").document(dataset).get()
-    )
-    properties = (document.to_dict() or {}).get("properties") or {} if document.exists else {}
-    column = properties.get("embedding_column")
+    reference = db.collection(workstream).document(collection).collection("datasets").document(dataset)
+    document = reference.get()
+    data = document.to_dict() or {} if document.exists else {}
+    if data.get("current-schema-id"):
+        schema = reference.collection("schemas").document(str(data["current-schema-id"])).get()
+        stored = (schema.to_dict() or {}).get("columns") or [] if schema.exists else []
+        described = (text_index_describes(column.get("purpose")) for column in stored)
+        if text_columns := tuple(column for column in described if column):
+            return text_columns
+    column = (data.get("properties") or {}).get("embedding_column")
     if column is None:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"`{workstream}.{collection}.{dataset}` has no embedding index, so $search has "
-                f"nothing to match. Its owner creates one with `CREATE EMBEDDING INDEX <name> ON "
-                f"{workstream}.{collection}.{dataset} (<text column>)`."
+                f"`{workstream}.{collection}.{dataset}` has no search index, so $search has "
+                f"nothing to match. Its owner creates one with `CREATE TEXT INDEX <name> ON "
+                f"{workstream}.{collection}.{dataset} (<text column>)`, to search by word, or "
+                "`CREATE EMBEDDING INDEX`, to search by meaning."
             ),
         )
     return column
+
+
+def _search_terms(columns: str | tuple[str, ...], text: str, match_threshold: Optional[float]):
+    """`execute_odata_query`'s `search` for what `_search_column` found."""
+    if isinstance(columns, str):
+        return columns, text
+    if match_threshold is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "match_threshold sets how similar a row must be, and this dataset's $search "
+                "matches words (it has a text index). Leave match_threshold out."
+            ),
+        )
+    return TextSearch(columns, text)
 
 
 # The catalog's list delimiters, named: an XML attribute normalises a literal
@@ -1609,7 +1632,8 @@ def execute_odata_query(
         version: Explicit snapshot id from a `@{label}` version selector, or None
         version_tag: Tag name (including "current") from a `@{label}` version
             selector, or None
-        search: `(search column, $search text)` -- see ODataLogicalPlanBuilder.build
+        search: `(search column, $search text)` or a `TextSearch` -- see
+            ODataLogicalPlanBuilder.build
         match_threshold: the session's `match_threshold` for $search, or None
             for the engine's default
         output: "json", "jsonl" or "parquet" -- how `value_bytes` renders the
@@ -2389,16 +2413,18 @@ def read_dataset(
         None,
         alias="$search",
         description=(
-            "Search the dataset's declared search column: words and \"quoted phrases\", matched "
-            "by similarity to the whole text and, without $orderby, ranked most similar first. "
-            "AND/OR/NOT and parentheses are refused (400), as is a dataset with no search column."
+            "Search the dataset's indexed text. With a text index, finds rows holding any of the "
+            "words (`fail*` finds words that start with `fail`), and without $orderby ranks them "
+            "by BM25, best first. With only an embedding index, matches by similarity to the whole "
+            "text, most similar first. \"Quoted phrases\" are read as their words. AND/OR/NOT and "
+            "parentheses are refused (400), as is a dataset with neither index."
         )
     ),
     match_threshold: Optional[str] = Query(
         None,
         description=(
-            "With $search only: how similar (0 to 1) a row must be to match. Defaults to the "
-            "engine's `match_threshold`; lower it for more, looser matches."
+            "With $search over an embedding index only: how similar (0 to 1) a row must be to "
+            "match. Defaults to the engine's `match_threshold`; lower it for more, looser matches."
         ),
     ),
     compute: Optional[str] = Query(
@@ -2643,7 +2669,7 @@ def _serve_rows(
 
     search_terms = None
     if search_text is not None:
-        search_terms = (search_column_fn(), search_text)
+        search_terms = _search_terms(search_column_fn(), search_text, threshold)
 
     # Execute the OData query using the core function
     result = _execute_or_http_error(
@@ -2880,8 +2906,8 @@ def count_dataset(
     collection: str,
     dataset: str,
     filter: Optional[str] = Query(None, alias="$filter", description="Row filter, as on the row route."),
-    search: Optional[str] = Query(None, alias="$search", description="Search the dataset's declared search column, as on the row route."),
-    match_threshold: Optional[str] = Query(None, description="With $search only: minimum similarity (0 to 1)."),
+    search: Optional[str] = Query(None, alias="$search", description="Search the dataset's indexed text, as on the row route."),
+    match_threshold: Optional[str] = Query(None, description="With $search over an embedding index only: minimum similarity (0 to 1)."),
 ) -> Response:
     """Count the rows a dataset (optionally filtered or searched) holds."""
     from urllib.parse import parse_qs
@@ -2920,7 +2946,9 @@ def count_dataset(
 
     search_terms = None
     if search_text is not None:
-        search_terms = (_search_column(workstream, collection, dataset_name), search_text)
+        search_terms = _search_terms(
+            _search_column(workstream, collection, dataset_name), search_text, threshold
+        )
 
     result = _execute_or_http_error(
         table_name,
