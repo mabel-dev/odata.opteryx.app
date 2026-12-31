@@ -35,12 +35,15 @@ stop's `requests_served`, is lost telemetry while the service was up.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import time
 import uuid
 from typing import Any
 from typing import Dict
+from typing import Iterable
+from typing import Iterator
 from typing import Optional
 
 from opteryx_shared_services.logging import get_logger
@@ -49,6 +52,74 @@ SERVICE = "odata"
 SEVERITY = "TELEMETRY"
 
 logger = get_logger()
+
+
+class ReadTimings:
+    """Where one row read's time went, for its AUDIT record.
+
+    The record's own `duration_ms` cannot tell a slow plan from a slow scan. These can:
+
+    - `read_ms`: the whole read, from building the plan to the serialized page;
+    - `planning_ms`: in the engine before it hands back a result, so resolving names,
+      binding, optimizing and starting the run;
+    - `running_ms`: waiting on the engine for rows;
+    - `plans`: how many times the read was planned. More than one is a plan refused
+      and tried again (see app.odata.row_order), all of it in `planning_ms`;
+    - `resolve_ms`, `bind_ms`, `optimize_ms`: the engine's own readings of three
+      stages within `planning_ms`.
+
+    What is left of `read_ms` is this service's: looking columns up, serializing. A
+    `$count` runs beside the rows and is not in `planning_ms` or `running_ms`.
+    """
+
+    # The engine's readings, in nanoseconds, and the names they are logged under.
+    STAGES = (
+        ("time_planning_relation_resolver", "resolve_ms"),
+        ("time_planning_binder", "bind_ms"),
+        ("time_planning_optimizer", "optimize_ms"),
+    )
+
+    def __init__(self):
+        self.plans = 0
+        self.planning_s = 0.0
+        self.running_s = 0.0
+        self.stages_ns = {name: 0 for _, name in self.STAGES}
+
+    @contextlib.contextmanager
+    def planning(self, engine_telemetry=None):
+        """Time one plan, refused or not."""
+        self.plans += 1
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.planning_s += time.perf_counter() - started
+            for reading, name in self.STAGES:
+                value = getattr(engine_telemetry, reading, 0)
+                if isinstance(value, (int, float)):
+                    self.stages_ns[name] += value
+
+    def running(self, results: Iterable) -> Iterator:
+        """The same results, timing only the wait for each."""
+        results = iter(results)
+        while True:
+            started = time.perf_counter()
+            try:
+                item = next(results)
+            except StopIteration:
+                return
+            finally:
+                self.running_s += time.perf_counter() - started
+            yield item
+
+    def audit_fields(self, read_ms: float) -> Dict[str, Any]:
+        return {
+            "read_ms": round(read_ms),
+            "planning_ms": round(self.planning_s * 1000),
+            "running_ms": round(self.running_s * 1000),
+            "plans": self.plans,
+            **{name: round(ns / 1e6) for name, ns in self.stages_ns.items()},
+        }
 
 
 class InstanceTelemetry:

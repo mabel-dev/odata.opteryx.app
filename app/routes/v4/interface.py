@@ -1042,7 +1042,30 @@ def _new_read_telemetry():
 
 
 def _telemetry_kwargs(read_telemetry) -> dict:
-    return dict(read_telemetry) if read_telemetry else {}
+    """What the engine is handed: all but `timings`, which is this service's own."""
+    if not read_telemetry:
+        return {}
+    return {name: value for name, value in read_telemetry.items() if name != "timings"}
+
+
+def _start_plan(session, logical_plan, visibility_filters, read_telemetry):
+    """Plan and start a logical plan: `(results, ResultType)`, timed if the caller asked."""
+
+    def start():
+        return session.execute_logical_plan(
+            logical_plan,
+            connection=session,
+            visibility_filters=visibility_filters,
+            **_read_limit_kwargs(),
+            **_telemetry_kwargs(read_telemetry),
+        )
+
+    timings = (read_telemetry or {}).get("timings")
+    if timings is None:
+        return start()
+    with timings.planning(read_telemetry["telemetry"]):
+        results, result_type = start()
+    return (timings.running(results) if hasattr(results, "__iter__") else results), result_type
 
 
 # What one query may read from storage, by the engine's plan-time `read_bytes` meter.
@@ -1121,12 +1144,8 @@ def _materialize_logical_plan_result(
     """
     from opteryx.constants import ResultType
 
-    results_generator, result_type = session.execute_logical_plan(
-        logical_plan,
-        connection=session,
-        visibility_filters=visibility_filters,
-        **_read_limit_kwargs(),
-        **_telemetry_kwargs(read_telemetry),
+    results_generator, result_type = _start_plan(
+        session, logical_plan, visibility_filters, read_telemetry
     )
 
     if result_type != ResultType.TABULAR:
@@ -1292,12 +1311,8 @@ def _execute_and_serialize_rows(
     from opteryx.constants import ResultType
     from rugo.jsonl import write_jsonl
 
-    results_generator, result_type = session.execute_logical_plan(
-        logical_plan,
-        connection=session,
-        visibility_filters=visibility_filters,
-        **_read_limit_kwargs(),
-        **_telemetry_kwargs(read_telemetry),
+    results_generator, result_type = _start_plan(
+        session, logical_plan, visibility_filters, read_telemetry
     )
 
     if result_type != ResultType.TABULAR:
@@ -1354,12 +1369,8 @@ def _execute_to_parquet(
     from opteryx.constants import ResultType
     from rugo.parquet import write_parquet_fast
 
-    results_generator, result_type = session.execute_logical_plan(
-        logical_plan,
-        connection=session,
-        visibility_filters=visibility_filters,
-        **_read_limit_kwargs(),
-        **_telemetry_kwargs(read_telemetry),
+    results_generator, result_type = _start_plan(
+        session, logical_plan, visibility_filters, read_telemetry
     )
     if result_type != ResultType.TABULAR:
         raise ValueError("this request does not return rows")
@@ -1620,6 +1631,7 @@ def execute_odata_query(
             - stable_order: False if `stable_order` was asked for and the relation
               cannot give one, so no later page would fit this one
             - took_ms: execution time in milliseconds
+            - timings: where that time went, as the AUDIT record's fields
             - committed_at: epoch ms the dataset version read was committed, or None
             - snapshot_id: the snapshot id read, or None (see `_dataset_freshness`)
 
@@ -1629,7 +1641,10 @@ def execute_odata_query(
     """
     import time
 
+    from app.telemetry import ReadTimings
+
     start_time = time.time()
+    timings = ReadTimings()
 
     # Step 1: Set defaults
     original_top = top
@@ -1811,7 +1826,7 @@ def execute_odata_query(
     # What the row (or schema) query resolved, for the freshness headers. Not
     # given to the count query: it runs concurrently over the same relation,
     # and one execution's reading is the answer.
-    read_telemetry = _new_read_telemetry()
+    read_telemetry = {**_new_read_telemetry(), "timings": timings}
 
     try:
         # The schema+count split answers with no rows and only column names,
@@ -1902,7 +1917,7 @@ def execute_odata_query(
                 if holds:
                     return result
                 row_order.remember(table_name, version, version_tag, None)
-                read_telemetry = _new_read_telemetry()
+                read_telemetry = {**_new_read_telemetry(), "timings": timings}
                 name_columns()
                 optimized_plan = logical_plan
                 return None
@@ -1928,7 +1943,7 @@ def execute_odata_query(
                     if skip and not order.stable:
                         raise ValueError(row_order.SKIP_NEEDS_ORDER) from None
                     plan_builder, logical_plan = build_plan(order)
-                    read_telemetry = _new_read_telemetry()
+                    read_telemetry = {**_new_read_telemetry(), "timings": timings}
                     value_bytes, row_count, col_names, has_more_rows = execute(logical_plan)
                     if _dataset_freshness(read_telemetry, table_name)[1] is None:
                         row_order.remember(table_name, version, version_tag, columns)
@@ -1963,6 +1978,7 @@ def execute_odata_query(
         "has_more_rows": has_more_rows,
         "stable_order": order.stable,
         "took_ms": elapsed_ms,
+        "timings": timings.audit_fields(elapsed_ms),
         "committed_at": committed_at,
         "snapshot_id": snapshot_id,
     }
@@ -2058,6 +2074,12 @@ def _caller_context(request: Request, table_name: str) -> SimpleNamespace:
         billing_account=billing_account,
         visibility_filters=visibility_filters,
     )
+
+
+def _audit_timings(request: Request, result: Dict[str, Any]) -> None:
+    """Put where a read's time went on its AUDIT record (app.telemetry.ReadTimings)."""
+    extra = getattr(request.state, "audit_extra", None) or {}
+    request.state.audit_extra = {**extra, **(result.get("timings") or {})}
 
 
 def _execute_or_http_error(table_name: str, **query_kwargs) -> Dict[str, Any]:
@@ -2644,6 +2666,7 @@ def _serve_rows(
         stable_order=True,
         **version_kwargs,
     )
+    _audit_timings(request, result)
 
     value_bytes = result["value_bytes"] or b"[]"
     row_count = result["row_count"]
@@ -2910,6 +2933,7 @@ def count_dataset(
         match_threshold=threshold,
         **version_kwargs,
     )
+    _audit_timings(request, result)
 
     headers = {"OData-Version": "4.0"}
     if result.get("committed_at"):
