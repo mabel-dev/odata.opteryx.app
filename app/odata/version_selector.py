@@ -11,14 +11,23 @@ surfaces agree on what a label means.
 from typing import Optional
 from typing import Tuple
 
+from opteryx_catalog import OpteryxCatalog
+
 
 def split_dataset_label(raw: str) -> Tuple[str, Optional[str]]:
-    """Split 'dataset@label' into (dataset, label). No '@' -> (raw, None)."""
+    """Split 'dataset@label' into (dataset, label). No '@' -> (raw, None).
+
+    Raises ValueError, which the routes answer with a 400, for a label that is
+    not `current`, `previous`, a snapshot id or a possible tag name. Left to the
+    engine, such a label fails as a metadata read and is reported as a 503.
+    """
     name, sep, label = raw.partition("@")
     if not sep:
         return raw, None
     if not name or not label:
         raise ValueError("invalid version selector: expected dataset@label")
+    if label.lower() not in ("current", "previous") and not label.isdigit():
+        OpteryxCatalog.normalize_tag_name(label)
     return name, label
 
 

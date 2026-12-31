@@ -170,3 +170,14 @@ def test_genuine_storage_failure_still_returns_503(client, monkeypatch):
     assert response.status_code == 503
     assert response.json()["detail"].startswith("dataset could not be read from storage.")
     assert "gs://" not in response.text
+
+
+@pytest.mark.parametrize(
+    "label", ["2025.05.01", "2026-11-18", "2025-05-01T00:00:00Z", "previous~2", "previous@previous"]
+)
+@pytest.mark.parametrize("suffix", ["", "/$count", "/$metadata"])
+def test_a_label_that_cannot_be_a_tag_is_a_bad_request(client, label, suffix):
+    response = client.get(f"/api/v4/public/demo/people@{label}{suffix}")
+
+    assert response.status_code == 400
+    assert "is not a valid tag name" in response.json()["detail"]
