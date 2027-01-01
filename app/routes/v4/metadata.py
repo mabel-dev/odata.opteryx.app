@@ -35,6 +35,7 @@ from app.odata.edm_types import (
     text_index_describes,
     vector_index_describes,
 )
+from app.odata.external_views import external_materialized_views
 from app.odata.xml_safety import sanitize_xml_tree
 from app.odata.virtual_datasets import (
     PROPERTY_GRAPH_STRUCTURE_COLUMNS,
@@ -536,6 +537,14 @@ def _get_workspace_datasets(db, workspace_ids: set[str]) -> list[DatasetInfo]:
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="failed to read datasets from firestore",
         ) from exc
+
+    # A view made since the listing was last refreshed has no columns here to describe, so
+    # only the listed ones are relabelled.
+    stubs = [d for d in results if d.source == EXTERNAL_TABLE_SOURCE]
+    views = external_materialized_views(db, {d.workspace for d in stubs})
+    for dataset in stubs:
+        if (dataset.workspace, dataset.collection, dataset.name) in views:
+            dataset.source = MATERIALIZED_VIEW_SOURCE
 
     return results
 

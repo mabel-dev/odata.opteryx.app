@@ -13,6 +13,7 @@ from opteryx_shared_services.logging import get_logger
 
 from app.auth.deps import require_authentication
 from app.odata.content_negotiation import MEDIA_JSON, require_acceptable
+from app.odata.external_views import external_materialized_views
 from opteryx_shared_services.config import get_config
 from app.core import _get_firestore_client
 from opteryx_catalog.catalog.sort_order import normalize_sort_order
@@ -762,6 +763,26 @@ def _get_workspace_datasets(db, workspace_ids: set[str]) -> list[DatasetInfo]:
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="failed to read datasets from firestore",
         ) from exc
+
+    # A bound workspace is known here by its listing, so one that has never been listed
+    # shows its views when its tables first show.
+    stubs = {d.resource: d for d in results if d.source == EXTERNAL_TABLE_SOURCE}
+    views = external_materialized_views(db, {d.workspace for d in stubs.values()})
+    for workspace, collection, name in sorted(views):
+        resource = f"{workspace}.{collection}.{name}"
+        if resource in stubs:
+            stubs[resource].source = MATERIALIZED_VIEW_SOURCE
+        else:
+            # Made since the listing was last refreshed.
+            results.append(
+                DatasetInfo(
+                    resource=resource,
+                    workspace=workspace,
+                    collection=collection,
+                    name=name,
+                    source=MATERIALIZED_VIEW_SOURCE,
+                )
+            )
 
     # A name identifies one object - the catalog refuses to create a second under
     # a taken name - but a document written before that guard can still pair a

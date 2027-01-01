@@ -111,6 +111,7 @@ from app.odata.edm_types import is_search_index
 from app.odata.edm_types import text_index_describes
 from app.odata.edm_types import vector_index_describes
 from app.odata.edm_types import edm_property
+from app.odata.external_views import is_external_materialized_view
 from opteryx_catalog.catalog.dataset import _stored_type_display
 from opteryx_catalog.exceptions import WorkspaceNotFound
 from app.odata import row_order
@@ -3420,8 +3421,21 @@ def dataset_metadata(
     elif stub is not None:
         # Everything below comes off the one document already read. No catalog
         # handle, no GCS fetch, no external round trip - the projection exists
-        # precisely so this endpoint does not need any of them.
+        # precisely so this endpoint does not need any of them. A materialized view
+        # is the exception: its definition and refresh state are in its registration,
+        # which the annotations below read through a catalog handle.
         source_type = EXTERNAL_TABLE_SOURCE
+        if is_external_materialized_view(
+            _get_firestore_client(database=_firestore_database()), workstream, collection, dataset
+        ):
+            source_type = MATERIALIZED_VIEW_SOURCE
+            mv_materialized = True  # it is in the listing, so its table exists
+            workspace = OpteryxCatalog(
+                workstream,
+                firestore_project=GCP_PROJECT_ID,
+                firestore_database=_firestore_database(),
+                gcs_bucket=_bucket_name(),
+            )
         response.headers["X-Dataset-Source"] = source_type
 
         for column in stub.get("schema") or []:
@@ -4562,7 +4576,7 @@ def dataset_metadata(
         )
 
     # An external table's own comment, as its listing last had it.
-    if source_type == EXTERNAL_TABLE_SOURCE and stub.get("description"):
+    if stub is not None and stub.get("description"):
         ET.SubElement(
             entity_set,
             f"{{{NS_EDM}}}Annotation",
