@@ -312,8 +312,8 @@ CPU (p95), memory (peak share of the container limit, with a line at 100 %), dis
 share), plus `rejected_503`, `container_oom_kills` and Spot preemptions in **Needs attention**. That's a
 change in fieldnotes.opteryx, built on top of this dataset.
 
-The temporary `app/worker_diagnostics.py` memory/OOM sampler is replaced by `node_sampled`, and
-removing it is part of this change.
+The temporary `app/worker_diagnostics.py` memory/OOM sampler has been removed; `node_sampled`
+is what covers memory on the VM fleet.
 
 Cloud Monitoring also gets CPU, memory and disk for free if the Ops Agent is installed. It's
 worth installing for alerting and for Gunter, whose `monitoring.py` reads Cloud Monitoring.

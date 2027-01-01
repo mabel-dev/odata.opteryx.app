@@ -82,11 +82,6 @@ def _start_instance() -> None:
     from opteryx.types.vectors.embedding_capability import load_qwen3_capability
 
     load_qwen3_capability()
-    if os.environ.get("WORKER_DIAGNOSTICS") == "1":
-        # TEMPORARY - see app/worker_diagnostics.py.
-        from app import worker_diagnostics
-
-        worker_diagnostics.start()
     # Last: it plans queries, so the embedding capability must already be registered.
     warmup.start()
 

@@ -126,11 +126,9 @@ EXPOSE 8080
 # left, the killed worker ~11 GB); Q32-Q34 are ~12 GB GROUP BYs on their own.
 # Raise this only once opteryx-core divides its budgets by worker count.
 ENV WEB_CONCURRENCY=1
-# TEMPORARY - per-worker memory / OOM sampler, see app/worker_diagnostics.py.
-ENV WORKER_DIAGNOSTICS=1
 # `app.preflight` runs FIRST and short-circuits the `&&`: it probes every
 # dependency and exits non-zero if one is unreachable, so Cloud Run fails the
 # revision and traffic stays on the one already serving. It cannot be only the
 # ASGI lifespan -- the server's supervisor binds the socket in the parent and
 # respawns dead children, so the port stays open. See app/preflight.py.
-CMD python -m app.preflight && python -m app.worker_diagnostics && exec uvicorn app.main:service --host 0.0.0.0 --port $PORT --workers $WEB_CONCURRENCY
+CMD python -m app.preflight && exec uvicorn app.main:service --host 0.0.0.0 --port $PORT --workers $WEB_CONCURRENCY
