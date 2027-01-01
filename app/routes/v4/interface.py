@@ -666,7 +666,7 @@ def _declared_relationships(
     no query plan consults it. It is here so a client can see how two tables fit
     together.
 
-    Read straight from the dataset's own `relationships` subcollection. Unlike
+    Read straight from the dataset's own `relationships` subcollections. Unlike
     the service-wide document's collection-group query this needs no index and
     no filter -- the dataset is already known, which is the whole benefit of
     storing these under the dataset they are declared on.
@@ -685,15 +685,16 @@ def _declared_relationships(
         db = _get_firestore_client(database=_firestore_database())
         if db is None:
             return []
-        documents = (
-            db.collection(workstream)
-            .document(collection)
-            .collection("datasets")
-            .document(dataset)
-            .collection("relationships")
-            .stream()
-        )
-        rows = [doc.to_dict() or {} for doc in documents]
+        from opteryx_catalog.opteryx_catalog import EXTERNAL_TABLES_SUBCOLLECTION
+
+        parent = db.collection(workstream).document(collection)
+        rows = [
+            doc.to_dict() or {}
+            # A table in a bound catalog has its relationships beside its listing, not
+            # under it, because a refresh rewrites the listing. Only one place has any.
+            for place in ("datasets", EXTERNAL_TABLES_SUBCOLLECTION)
+            for doc in parent.collection(place).document(dataset).collection("relationships").stream()
+        ]
     except Exception as exc:
         logger.warning(f"Failed to read relationships for {workstream}.{collection}.{dataset}: {exc}")
         return []
@@ -4558,6 +4559,14 @@ def dataset_metadata(
                 "Term": "Custom.Description",
                 "String": str((graph or {}).get("description") or PROPERTY_GRAPH_DESCRIPTION),
             },
+        )
+
+    # An external table's own comment, as its listing last had it.
+    if source_type == EXTERNAL_TABLE_SOURCE and stub.get("description"):
+        ET.SubElement(
+            entity_set,
+            f"{{{NS_EDM}}}Annotation",
+            attrib={"Term": "Custom.Description", "String": str(stub["description"])},
         )
 
     # Virtual datasets have no catalog-backed metadata, so give them a fixed description

@@ -393,3 +393,38 @@ def test_an_unreadable_manifest_costs_the_statistics_and_nothing_else(stubbed, m
     content, _ = _render()
     assert list(_properties(content)) == ["id", "name", "score"]
     assert "Custom.Statistics.Min" not in _annotations(content)
+
+
+def test_a_tables_own_comment_is_its_description(stubbed):
+    stubbed(STUB)
+    assert "Custom.Description" not in _annotations(_render()[0])
+    interface.clear_metadata_cache()
+    stubbed({**STUB, "description": "People we <know>"})
+    assert _annotations(_render()[0])["Custom.Description"] == "People we <know>"
+
+
+@pytest.mark.parametrize("place", ["datasets", "external-tables"])
+def test_relationships_are_read_from_where_the_table_keeps_them(monkeypatch, place):
+    """Its dataset document, or for a table in a bound catalog its own record."""
+    row = {
+        "name": "fk", "kind": "maps", "origin": "asserted", "status": "active",
+        "references-collection": "interop_ns", "references-dataset": "teams",
+    }  # fmt: skip
+
+    class Node:
+        def __init__(self, path=()):
+            self.path = path
+
+        def collection(self, name):
+            return Node((*self.path, name))
+
+        document = collection
+
+        def stream(self):
+            here = self.path == ("ws", "interop_ns", place, "people", "relationships")
+            return [FakeSnapshot(row)] if here else []
+
+    monkeypatch.setattr(interface, "_get_firestore_client", lambda database=None, **kw: Node())
+    monkeypatch.setattr(interface, "_can_read_relation", lambda *a: True)
+    found = interface._declared_relationships("ws", "interop_ns", "people", "me", [])
+    assert found == [row]
