@@ -177,6 +177,15 @@ VIRTUAL_INFORMATION_SCHEMA_TABLES: dict[str, list[EdmProperty]] = {
         _col("asserted_at", "TIMESTAMP"),
         _col("verified_at", "TIMESTAMP"),
     ],
+    "unique_keys": [
+        _col("constraint_catalog", "VARCHAR"),
+        _col("constraint_collection", "VARCHAR"),
+        _col("constraint_name", "VARCHAR"),
+        _col("table_name", "VARCHAR"),
+        _col("column_name", "VARCHAR"),
+        _col("asserted_by", "VARCHAR"),
+        _col("asserted_at", "TIMESTAMP"),
+    ],
     "schemata": [
         _col("catalog_name", "VARCHAR"),
         _col("schema_name", "VARCHAR"),
@@ -380,6 +389,11 @@ VIRTUAL_INFORMATION_SCHEMA_DESCRIPTIONS: dict[str, str] = {
         "- `origin` of `inferred` with `status` of `unverified` is an unconfirmed "
         "proposal, never emitted as a navigable relationship"
     ),
+    "unique_keys": (
+        "Columns declared to hold no value twice, of the tables visible in this "
+        "workspace. A unique key is a declaration, not a constraint: **nothing "
+        "enforces it**. A relationship declared on such a column is `one_to_one`."
+    ),
     "schemata": "Schemas (collections) visible in this workspace.",
     "grants": (
         "Access policies reaching the workspace and each collection, table and view "
@@ -432,6 +446,7 @@ VIRTUAL_INFORMATION_SCHEMA_ACTIONS: dict[str, str] = {
     # caller's own, so any reader could have some.
     "listeners": "READ",
     "column_relationships": "READ",
+    "unique_keys": "READ",
     # READ, like `listeners` and not GRANT like `grants`: a fork relationship
     # is a fact about where data came from, not about who may reach it. The
     # engine gates each row on READ of the dataset in THIS workspace, so a row

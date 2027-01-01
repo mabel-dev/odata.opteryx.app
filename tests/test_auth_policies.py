@@ -132,6 +132,7 @@ SHAPE_TABLES = [
     "columns",
     "views",
     "column_relationships",
+    "unique_keys",
     "schemata",
     "listeners",
     "forks",
