@@ -56,6 +56,8 @@ def external_materialized_views(db, workspaces: set[str]) -> set[tuple[str, str,
 
 def is_external_materialized_view(db, workspace: str, collection: str, name: str) -> bool:
     """Whether one table of a bound workspace is registered as a materialized view."""
+    if db is None:
+        return False
     record = (
         db.collection(workspace)
         .document(collection)
