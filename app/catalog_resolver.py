@@ -40,6 +40,7 @@ workspace name and kind only, never config or auth values.
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 
@@ -210,7 +211,8 @@ def resolve_workspace(workspace: str) -> Resolution:
         )
     connector, catalog = kind_entry
 
-    config = dict(binding.config)
+    # All the way down: a secret injected into a nested mapping must not reach the binding.
+    config = copy.deepcopy(dict(binding.config))
     reserved = [key for key in _RESERVED_CONFIG_KEYS if key in config]
     if reserved:
         raise CatalogResolutionError(
