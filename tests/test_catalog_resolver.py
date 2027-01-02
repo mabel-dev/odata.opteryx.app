@@ -1,8 +1,9 @@
-"""app.catalog_resolver: a workspace's stored catalog secret."""
+"""app.catalog_resolver: a workspace's stored catalog secret, and its Google account."""
 
 from types import SimpleNamespace
 
 import app.catalog_resolver as catalog_resolver
+import pytest
 from opteryx_catalog.security import kms
 
 
@@ -17,6 +18,7 @@ def test_a_nested_secret_is_not_left_in_the_binding(monkeypatch):
         inject_as="aws.secret-access-key",
         preserve_sql_case=False,
         allow_writes=False,
+        google_service_account=None,
         version=1,
     )
     monkeypatch.setattr(catalog_resolver, "_catalogs_firestore", lambda: None)
@@ -28,3 +30,52 @@ def test_a_nested_secret_is_not_left_in_the_binding(monkeypatch):
         "secret-access-key": "PLAINTEXT-SECRET",
     }
     assert stored == {"aws": {"region": "eu-west-2", "access-key-id": "AKIDEXAMPLE"}}
+
+
+ACCOUNT = "ws-1@opteryx-workspaces.iam.gserviceaccount.com"
+ANOTHERS = "ws-2@opteryx-workspaces.iam.gserviceaccount.com"
+
+
+def _resolve(monkeypatch, **fields):
+    binding = SimpleNamespace(
+        **{
+            "kind": "iceberg",
+            "config": {},
+            "auth_mode": "ambient",
+            "preserve_sql_case": False,
+            "version": 1,
+            **fields,
+        }
+    )
+    monkeypatch.setattr(catalog_resolver, "_catalogs_firestore", lambda: None)
+    monkeypatch.setattr(catalog_resolver, "read_catalog_binding", lambda client, name: binding)
+    return catalog_resolver.resolve_workspace("lake")
+
+
+@pytest.mark.parametrize("recorded", [ACCOUNT, None])
+def test_the_recorded_google_account_replaces_one_the_customer_named(monkeypatch, recorded):
+    """None too: one they could name would open another customer's catalog. They choose
+    where their secret goes, so it is another way to name one."""
+    monkeypatch.setattr(kms, "decrypt_secret", lambda ciphertext, key: ANOTHERS.encode())
+    in_config = {"config": {"google_service_account": ANOTHERS}}
+    as_secret = {
+        "auth_mode": "stored",
+        "ciphertext": "envelope",
+        "kms_key": "key",
+        "inject_as": "google_service_account",
+    }
+    for named in (in_config, as_secret):
+        resolution = _resolve(monkeypatch, google_service_account=recorded, **named)
+        assert resolution.config["google_service_account"] == recorded
+
+
+def test_changing_the_google_account_replaces_the_cached_connector(monkeypatch):
+    """opteryx-core keeps a connector until its version changes."""
+    accounts = (None, ACCOUNT, ANOTHERS)
+    versions = {_resolve(monkeypatch, google_service_account=a).version for a in accounts}
+    assert len(versions) == 3
+
+
+def test_other_kinds_are_not_given_a_google_account(monkeypatch):
+    resolution = _resolve(monkeypatch, kind="postgres", google_service_account=ACCOUNT)
+    assert "google_service_account" not in resolution.config

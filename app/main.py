@@ -81,8 +81,7 @@ def _start_instance() -> None:
     # Dockerfile) or onnxruntime's native library this instance does not start.
     from opteryx.types.vectors.embedding_capability import load_qwen3_capability
 
-    # Four of the instance's eight vCPUs: the prompt is one short forward pass.
-    load_qwen3_capability(threads=4)
+    load_qwen3_capability()
     # Last: it plans queries, so the embedding capability must already be registered.
     warmup.start()
 

@@ -507,10 +507,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Limit result rows (0-25000, default 100). Value 0 with $count=true returns count only. Returns @odata.nextLink if result is truncated.",
+              "description": "Limit result rows (0-25000, default 5000). Value 0 with $count=true returns count only. Returns @odata.nextLink if result is truncated.",
               "title": "$Top"
             },
-            "description": "Limit result rows (0-25000, default 100). Value 0 with $count=true returns count only. Returns @odata.nextLink if result is truncated."
+            "description": "Limit result rows (0-25000, default 5000). Value 0 with $count=true returns count only. Returns @odata.nextLink if result is truncated."
           },
           {
             "name": "$skip",

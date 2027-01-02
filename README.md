@@ -180,7 +180,7 @@ endpoint above — see [Snapshot / Version Access](#snapshot--version-access).
 | `$filter` | Filter results with comparison/logical operators | `$filter=age gt 21 and status eq 'active'` |
 | `$select` | Select specific columns | `$select=name,age,status` |
 | `$orderby` | Sort by one or more columns (asc/desc) | `$orderby=name asc, age desc` |
-| `$top` | Limit number of results (max 25,000). If omitted, default is `100`. | `$top=100` |
+| `$top` | Limit number of results (max 25,000). If omitted, default is `5000`. | `$top=100` |
 | `$skip` | Skip N results for pagination | `$skip=200` |
 | `$count` | Include total count of results | `$count=true` |
 | `$apply` | Aggregation and grouping operations | `$apply=groupby((Region), aggregate(Sales with sum as Total))` |
@@ -411,7 +411,7 @@ The OData v4 interface coerces database column types to JSON-compatible OData ty
 
 ### Pagination and Result Limits
 
-**Default `$top` value:** If `$top` is not specified, the service defaults to `$top=100`.
+**Default `$top` value:** If `$top` is not specified, the service defaults to `$top=5000`.
 
 **Server-driven paging:** Results exceeding the `$top` limit are truncated, and an `@odata.nextLink` is included in the response. Follow the nextLink to fetch the next page:
 
@@ -525,7 +525,7 @@ When LLMs or automated tools generate OData queries, be aware of these type-coer
 - **Type Coercion:** Numeric values in comparisons should not be quoted (e.g., `age gt 21` not `age gt '21'`).
 - **String Values:** Always quote string literals (e.g., `vendor eq 'ABC'`).
 - **Date/Datetime Values:** Never quote date or datetime literals (e.g., `shipped_date gt 2024-01-01`, not `shipped_date gt '2024-01-01'`). A quoted date literal is compared as a string and raises a type-mismatch error against a DATE/TIMESTAMP column.
-- **Maximum Results & Defaults:** Default `$top` is `100` if not specified. Maximum allowed is 25,000 records per request. While `$top` is optional, we recommend specifying it in client-generated queries to avoid unintended large responses.
+- **Maximum Results & Defaults:** Default `$top` is `5000` if not specified. Maximum allowed is 25,000 records per request. While `$top` is optional, we recommend specifying it in client-generated queries to avoid unintended large responses.
 - **`$expand` and `Nav/$count` ordering:** `$expand` (navigation property expansion) and ordering by `Nav/$count` are currently **not implemented**. Queries using `$expand` or ordering by `Nav/$count` will produce an error. Use precomputed columns (for example `number_of_moons`) as a workaround for ordering by counts until `$expand` is implemented.
 - **Modulo and numeric coercion:** Mixing double and integer operands with `mod` is supported — `round(n_nationkey) mod 5 eq 0` evaluates correctly even though `ROUND()` yields DOUBLE. (Earlier releases raised `IncorrectTypeError` here; numeric promotion for `%` has since landed.)
 - **URL encoding:** Always URL-encode query strings (spaces, parentheses, `$` and other special characters). For example: `Satellites/$count%20desc` for `Satellites/$count desc`.
@@ -673,7 +673,7 @@ collected by pytest, and several reference APIs that no longer exist.
 | `GCP_PROJECT_ID` | GCP project ID for Firestore/GCS | Required |
 | `FIRESTORE_DATABASE` | Firestore database name | Required |
 | `GCS_BUCKET` | GCS bucket for data storage | Required |
-| `ODATA_DEFAULT_TOP` | Default $top value when not specified | `100` |
+| `ODATA_DEFAULT_TOP` | Default $top value when not specified | `5000` |
 | `ODATA_MAX_TOP` | Maximum accepted $top value | `25000` |
 | `ODATA_MAX_READ_BYTES` | Most a single query may read from storage, by the engine's plan-time estimate. A larger plan is refused with 400 before any IO (name fewer columns, or filter). `0` turns it off. Needs an opteryx-core that supports `max_read_bytes`; older ones ignore it | `32000000000` |
 | `CORS_ALLOW_ALL` | Allow all CORS origins. Development only — the allowlist in `app/middleware/cors.py` is used otherwise | `false` |

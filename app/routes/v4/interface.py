@@ -820,7 +820,9 @@ def _can_read_relation(
 
 
 def _default_top() -> int:
-    return int(get_config("ODATA_DEFAULT_TOP", "100"))
+    # Each page re-runs the whole query, so small pages make a client that follows
+    # @odata.nextLink pay for it many times over. Never above what $top accepts.
+    return min(int(get_config("ODATA_DEFAULT_TOP", "5000")), _max_top())
 
 
 def _max_top() -> int:

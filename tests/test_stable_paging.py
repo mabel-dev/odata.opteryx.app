@@ -128,7 +128,9 @@ def test_the_pages_are_the_whole_result(client, path, read):
 
 
 @pytest.mark.parametrize("path", [DATASET, VIEW, JOB], ids=["dataset", "view", "job"])
-def test_the_default_page_size_pages_too(client, path):
+def test_the_default_page_size_pages_too(client, path, monkeypatch):
+    # The service's own default is larger than this table.
+    monkeypatch.setattr(interface, "_default_top", lambda: 100)
     rows, pages = _walk(client, path)
     assert pages == ROWS // 100
     assert sorted(row["id"] for row in rows) == list(range(1, ROWS + 1))

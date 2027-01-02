@@ -7,6 +7,7 @@ Tests cover:
 4. $count parameter accepts only "true"/"false"
 """
 
+from app.routes.v4 import interface
 from app.routes.v4.interface import _max_top
 
 
@@ -292,3 +293,26 @@ class TestSkip:
         data = response.json()
         assert "error" in data
         assert "$skip" in data["error"]["message"]
+
+
+class TestDefaultTop:
+    """The page size of a request that sends no $top."""
+
+    @staticmethod
+    def _configure(monkeypatch, **values):
+        monkeypatch.setattr(
+            interface, "get_config", lambda key, default=None: values.get(key, default)
+        )
+
+    def test_default_page_is_5000_rows(self, monkeypatch):
+        self._configure(monkeypatch)
+        assert interface._default_top() == 5000
+
+    def test_default_page_is_configurable(self, monkeypatch):
+        self._configure(monkeypatch, ODATA_DEFAULT_TOP="250")
+        assert interface._default_top() == 250
+
+    def test_default_page_never_exceeds_the_maximum(self, monkeypatch):
+        """Otherwise a request without $top would be refused for its $top."""
+        self._configure(monkeypatch, ODATA_MAX_TOP="1000")
+        assert interface._default_top() == 1000
