@@ -51,6 +51,7 @@ from opteryx.connectors.postgres_connector import PostgresConnector
 from opteryx_catalog import OpteryxCatalog
 from opteryx_catalog.binding import read_catalog_binding
 from opteryx_iceberg import IcebergMetastore
+from opteryx_shared_services import regions
 from opteryx_shared_services.config import get_config
 from opteryx_shared_services.logging import get_logger
 
@@ -63,6 +64,11 @@ class CatalogResolutionError(Exception):
     Propagates out of `connector_factory` and fails the request - by design,
     never a fallback. Messages carry the workspace name and kind only.
     """
+
+
+class WrongRegionError(CatalogResolutionError):
+    """The workspace is in another region. The message says which service reads it,
+    and is returned to the caller (app.routes.v4.errors)."""
 
 
 # The code-side allowlist: binding `kind` -> (connector, catalog). The only
@@ -200,6 +206,12 @@ def resolve_workspace(workspace: str) -> Resolution:
             f"catalog binding for workspace {workspace!r} could not be read; failing the "
             "request rather than guessing a catalog"
         ) from exc
+
+    # Before the credential is decrypted: this service reads only its own region. A
+    # workspace with no binding is in the default one.
+    elsewhere = regions.refusal(f"workspace {workspace!r}", binding.region if binding else None)
+    if elsewhere:
+        raise WrongRegionError(elsewhere)
 
     if binding is None:
         return _native_resolution()

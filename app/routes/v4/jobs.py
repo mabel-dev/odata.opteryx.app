@@ -39,6 +39,7 @@ from fastapi import Request
 from fastapi import Response
 from opteryx_catalog.exceptions import DatasetNotFound
 from opteryx_shared_services import job_results
+from opteryx_shared_services import regions
 from opteryx_shared_services.config import get_config
 from opteryx_shared_services.logging import get_logger
 
@@ -114,6 +115,9 @@ def _ready_access(request: Request, job_id: str, claims: dict) -> job_results.Ac
         logger.warning(f"job record unreadable: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail="the job's record could not be read") from None
     _refuse_unless_ready(access)
+    elsewhere = regions.refusal(f"job {job_id}", access.job.get("region"))
+    if elsewhere:
+        raise HTTPException(status_code=409, detail=elsewhere)
     _refuse_unless_still_readable(access.job, claims)
     return access
 

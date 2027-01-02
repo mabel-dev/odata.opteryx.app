@@ -19,6 +19,7 @@ def test_a_nested_secret_is_not_left_in_the_binding(monkeypatch):
         preserve_sql_case=False,
         allow_writes=False,
         google_service_account=None,
+        region=None,
         version=1,
     )
     monkeypatch.setattr(catalog_resolver, "_catalogs_firestore", lambda: None)
@@ -43,6 +44,7 @@ def _resolve(monkeypatch, **fields):
             "config": {},
             "auth_mode": "ambient",
             "preserve_sql_case": False,
+            "region": None,
             "version": 1,
             **fields,
         }
@@ -79,3 +81,40 @@ def test_changing_the_google_account_replaces_the_cached_connector(monkeypatch):
 def test_other_kinds_are_not_given_a_google_account(monkeypatch):
     resolution = _resolve(monkeypatch, kind="postgres", google_service_account=ACCOUNT)
     assert "google_service_account" not in resolution.config
+
+
+def test_another_regions_workspace_is_refused_before_its_secret_is_opened(monkeypatch):
+    monkeypatch.delenv("OPTERYX_REGION", raising=False)
+    opened = []
+    monkeypatch.setattr(kms, "decrypt_secret", lambda *a: opened.append(a) or b"SECRET")
+    stored = {"auth_mode": "stored", "ciphertext": "c", "kms_key": "k", "inject_as": "token"}
+    for region in ("aws-us-east-1", "mars"):
+        with pytest.raises(catalog_resolver.WrongRegionError, match=region):
+            _resolve(monkeypatch, region=region, google_service_account=None, **stored)
+    assert opened == []
+
+    monkeypatch.setenv("OPTERYX_REGION", "aws-us-east-1")
+    _resolve(monkeypatch, region="aws-us-east-1", google_service_account=None, **stored)
+    assert len(opened) == 1
+    monkeypatch.setattr(catalog_resolver, "read_catalog_binding", lambda *a: None)
+    with pytest.raises(catalog_resolver.WrongRegionError, match="gcp-us-east1"):
+        catalog_resolver.resolve_workspace("native")
+
+
+def test_the_callers_reply_names_the_address_to_use():
+    """Through the service's own handlers: the generic one would hide the message."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.main import service
+
+    probe = FastAPI(exception_handlers=service.exception_handlers)
+
+    @probe.get("/api/v4/lake/web/hits")
+    def read():
+        message = catalog_resolver.regions.refusal("workspace 'lake'", "aws-us-east-1")
+        raise catalog_resolver.WrongRegionError(message)
+
+    response = TestClient(probe, raise_server_exceptions=False).get("/api/v4/lake/web/hits")
+    assert response.status_code == 409
+    assert "https://odata.aws-us-east-1.opteryx.app" in response.json()["error"]["message"]

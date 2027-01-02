@@ -10,6 +10,7 @@ from opteryx_shared_services.logging import set_log_name
 
 from opteryx_shared_services.audit import AuditMiddleware
 from app import warmup
+from app.catalog_resolver import WrongRegionError
 from app.preflight import preflight
 from app.telemetry import instance as instance_telemetry
 from app.middleware.compression import CompressionMiddleware
@@ -21,6 +22,7 @@ from app.routes.v4.errors import generic_exception_handler
 from app.routes.v4.errors import http_exception_handler
 from app.routes.v4.errors import odata_error_handler
 from app.routes.v4.errors import request_validation_exception_handler
+from app.routes.v4.errors import wrong_region_handler
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../opteryx-core")))
 sys.path.insert(
@@ -95,6 +97,7 @@ service = FastAPI(
 # Register exception handlers for OData v4 error format
 service.add_exception_handler(ODataError, odata_error_handler)
 service.add_exception_handler(HTTPException, http_exception_handler)
+service.add_exception_handler(WrongRegionError, wrong_region_handler)
 service.add_exception_handler(RequestValidationError, request_validation_exception_handler)
 service.add_exception_handler(Exception, generic_exception_handler)
 

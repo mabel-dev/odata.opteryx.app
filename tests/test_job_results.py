@@ -334,6 +334,16 @@ def test_a_failed_job_is_a_409_with_its_error(store, jobs):
     assert "division by zero" in response.text
 
 
+def test_another_regions_results_are_refused_with_their_address(store, jobs):
+    jobs.docs[JOB] = _completed(region="aws-us-east-1")
+
+    for path in (f"/api/v4/job/{JOB}", f"/api/v4/job/{JOB}/$metadata"):
+        response = _client().get(path)
+        assert response.status_code == 409
+        assert "https://odata.aws-us-east-1.opteryx.app" in response.text
+    assert store["io"].reads == []
+
+
 def test_expired_results_are_gone(store, jobs):
     jobs.docs[JOB] = _completed(started_at=_now() - datetime.timedelta(days=30))
 

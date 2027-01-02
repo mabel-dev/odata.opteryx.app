@@ -114,6 +114,14 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
     )
 
 
+async def wrong_region_handler(request: Request, exc: Exception) -> JSONResponse:
+    """A read of a workspace in another region. Not a redirect: many clients drop the
+    sign-in when sent to another host."""
+    return await http_exception_handler(
+        request, HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    )
+
+
 def _describe_validation_error(error: dict) -> str:
     """One FastAPI validation error as a sentence about the query option.
 
@@ -320,4 +328,5 @@ __all__ = [
     "odata_error_handler",
     "http_exception_handler",
     "generic_exception_handler",
+    "wrong_region_handler",
 ]
