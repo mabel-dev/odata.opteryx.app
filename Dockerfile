@@ -86,8 +86,11 @@ RUN uv pip install --no-cache --no-deps --python .venv/bin/python "onnxruntime==
 COPY --from=minilm /minilm /opt/minilm
 ENV OPTERYX_MINILM_MODEL_DIR=/opt/minilm
 # The Qwen3 model, read at startup by load_qwen3_capability (app/main.py). 2.4 GB of
-# weights, held in memory for the life of the process and hashed at every start (the identity).
+# weights, held in memory for the life of the process.
 COPY --from=qwen3 /qwen3 /opt/qwen3
+# The embedding identity's hash, made once here: load_qwen3_capability reads it at every start
+# instead of hashing 2.4 GB. Its own layer, so the model's layer stays the one already pushed.
+RUN cd /opt/qwen3 && cat model.onnx model.onnx.data tokenizer.json | sha256sum | cut -d' ' -f1 > model.sha256
 ENV OPTERYX_QWEN3_MODEL_DIR=/opt/qwen3
 # MATCH's floor, calibrated under MiniLM (0.5 dropped 15% of relevant rows). Not yet
 # recalibrated for Qwen3 (opteryx-core docs/QWEN3_EMBEDDING_DESIGN.md §6, step 5).
