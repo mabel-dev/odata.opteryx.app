@@ -18,7 +18,8 @@ still read by name under whatever grants the caller has. Deliberately so for
 its published (public READ) datasets too: queryable by anyone, listed to no
 non-owner. Owning a single asset anywhere in it lifts the hide -- that caller
 is an owner of the workspace -- and to them it is an ordinary workspace,
-where only `_` names are hidden.
+where only `_` names are hidden. Its fieldnotes (`Custom.Fieldnotes`) follow the
+workspace: a published one still opens by URL, but is listed to no non-owner.
 """
 
 from __future__ import annotations
@@ -86,3 +87,14 @@ def drop_hidden(
     return [
         dataset for dataset in datasets if not is_hidden(dataset.resource, owned_workspaces)
     ]
+
+
+def drop_hidden_fieldnotes(
+    fieldnotes: list[dict], request: Request, owned_workspaces: frozenset | set = frozenset()
+) -> list[dict]:
+    """`fieldnotes` without those of a workspace hidden in full from the caller,
+    unless the request asked for hidden names. Otherwise a hidden workspace
+    would still be listed, holding nothing but its published fieldnotes."""
+    if include_hidden(request):
+        return fieldnotes
+    return [note for note in fieldnotes if not is_hidden(note["workspace"], owned_workspaces)]

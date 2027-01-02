@@ -16,6 +16,7 @@ collections. Pinned here:
   SHAPE   Present for every caller, anonymous and empty included.
 """
 
+import pytest
 from fastapi import Response
 
 from app.auth.permissions import grants_from_policies
@@ -263,6 +264,12 @@ def test_a_workspace_with_no_fieldnotes_reads_only_its_items():
 # ---------------------------------------------------------------------------
 
 
+PUBLISHED_CLAIM = [
+    {"pattern": "public.*", "role": "reader"},
+    {"pattern": "opteryx.fieldnotes.benchmarks", "role": "reader"},
+]
+
+
 class _State:
     pass
 
@@ -319,6 +326,32 @@ def test_an_anonymous_document_carries_them_too(monkeypatch):
     assert doc["Custom.Fieldnotes"] == []
     assert seen["identity"] is None
     assert seen["ids"] == {"public"}
+
+
+OPTERYX_NOTE = {"workspace": "opteryx", "name": "benchmarks", "title": "B", "description": ""}
+PUBLIC_NOTE = {"workspace": "public", "name": "cve", "title": "CVE", "description": ""}
+
+
+@pytest.mark.parametrize("identity", [None, "newcomer"])
+def test_published_opteryx_fieldnotes_are_not_listed_to_a_non_owner(monkeypatch, identity):
+    """`opteryx` is hidden in full from non-owners (app.odata.hidden); its
+    published fieldnotes must not bring the workspace back into the tree."""
+    doc, _ = _document(
+        monkeypatch, {"identity": identity, "policies": PUBLISHED_CLAIM}, [OPTERYX_NOTE, PUBLIC_NOTE]
+    )
+    assert doc["Custom.Fieldnotes"] == [PUBLIC_NOTE]
+
+
+def test_opteryx_fieldnotes_are_listed_to_an_owner_and_when_hidden_names_are_asked_for(monkeypatch):
+    owner = [{"pattern": "opteryx.*", "role": "owner"}]
+    doc, _ = _document(monkeypatch, {"identity": "alice", "policies": owner}, [OPTERYX_NOTE])
+    assert doc["Custom.Fieldnotes"] == [OPTERYX_NOTE]
+
+    monkeypatch.setattr(_Request, "query_params", {"include_hidden": "true"}, raising=False)
+    doc, _ = _document(
+        monkeypatch, {"identity": "newcomer", "policies": PUBLISHED_CLAIM}, [OPTERYX_NOTE]
+    )
+    assert doc["Custom.Fieldnotes"] == [OPTERYX_NOTE]
 
 
 def test_fieldnotes_is_an_allowed_origin_and_the_retired_hosts_are_not():

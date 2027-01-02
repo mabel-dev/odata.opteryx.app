@@ -1062,13 +1062,14 @@ def get_service_document(
     # anyone not an owner there.
     from app.auth.permissions import get_access_policies_from_claims
     from app.odata.hidden import drop_hidden
+    from app.odata.hidden import drop_hidden_fieldnotes
     from app.odata.hidden import owned_owner_only_workspaces
 
-    filtered_datasets = drop_hidden(
-        filtered_datasets,
-        request,
-        owned_owner_only_workspaces(get_access_policies_from_claims(claims), identity),
+    owned_workspaces = owned_owner_only_workspaces(
+        get_access_policies_from_claims(claims), identity
     )
+    filtered_datasets = drop_hidden(filtered_datasets, request, owned_workspaces)
+    fieldnotes = drop_hidden_fieldnotes(fieldnotes, request, owned_workspaces)
 
     _resolve_pending_sort_orders(db, filtered_datasets)
 
